@@ -15,9 +15,10 @@ All values feed into ml_service._build_feature_vector().
 """
 
 import re
-import structlog
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
+
+import structlog
 
 logger = structlog.get_logger()
 
@@ -1002,7 +1003,9 @@ class NLPExtractor:
             "functional requirements", "features", "use cases",
             "user stories", "user requirements", "system features",
             "functional specification", "feature list",
-            "core features", "key features",
+            "core features", "key features", "specific requirements",
+            "system requirements", "requirements specification",
+            "product features", "scope of work",
         ]
         section_count = 0
         for header_key, body in doc.sections.items():

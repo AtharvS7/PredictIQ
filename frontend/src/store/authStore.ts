@@ -1,6 +1,7 @@
 /**
- * Predictify — Auth Store (Firebase Auth)
+ * PredictIQ — Auth Store (Firebase Auth + RBAC)
  * Zustand store managing authentication state via Firebase.
+ * Extracts role from Firebase custom claims for RBAC enforcement.
  */
 import { create } from 'zustand';
 import { auth } from '@/lib/firebase';
@@ -24,6 +25,8 @@ interface AuthState {
   profile: UserProfile | null;
   loading: boolean;
   initialized: boolean;
+  /** User's RBAC role extracted from Firebase custom claims */
+  role: 'admin' | 'editor' | 'viewer';
   /** Convenience getter — true when user is signed in */
   session: { user: User } | null;
   setProfile: (profile: UserProfile | null) => void;
@@ -35,6 +38,8 @@ interface AuthState {
   resetPassword: (email: string) => Promise<void>;
   fetchProfile: () => Promise<void>;
   updateProfile: (data: Partial<UserProfile>) => Promise<void>;
+  /** Check if user has at least the given role */
+  hasRole: (minimumRole: 'admin' | 'editor' | 'viewer') => boolean;
 }
 
 const googleProvider = new GoogleAuthProvider();
@@ -45,8 +50,12 @@ const githubProvider = new GithubAuthProvider();
  * Firebase v9+ merged user-not-found and wrong-password into
  * a single 'auth/invalid-credential' code for security.
  */
-function mapFirebaseError(error: any): Error {
-  const code = error?.code || '';
+function firebaseErrorCode(error: unknown): string {
+  return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : '';
+}
+
+function mapFirebaseError(error: unknown): Error {
+  const code = firebaseErrorCode(error);
   const messages: Record<string, string> = {
     'auth/invalid-credential': 'Invalid email or password. Please check your credentials or sign up first.',
     'auth/user-not-found': 'No account found with this email. Please sign up first.',
@@ -56,19 +65,24 @@ function mapFirebaseError(error: any): Error {
     'auth/invalid-email': 'Please enter a valid email address.',
     'auth/too-many-requests': 'Too many failed attempts. Please wait a moment and try again.',
     'auth/network-request-failed': 'Network error. Please check your connection.',
-    'auth/operation-not-allowed': 'Email/password sign-in is not enabled. Contact support.',
+    'auth/operation-not-allowed': 'This sign-in method is not enabled. Please use another method or contact support.',
+    'auth/popup-blocked': 'Your browser blocked the sign-in window. Allow pop-ups for this site using the icon in your address bar, then try again. You can also sign in with email.',
+    'auth/cancelled-popup-request': 'Another sign-in window is already open. Complete it or close it before trying again.',
     'auth/popup-closed-by-user': 'Sign-in popup was closed.',
-    'auth/unauthorized-domain': 'This domain is not authorized. Add it in the Firebase console.',
+    'auth/unauthorized-domain': 'Social sign-in is unavailable on this address. Please use predictiq-preview.vercel.app or sign in with email.',
     'auth/account-exists-with-different-credential': 'An account already exists with this email using a different sign-in method (e.g., Google or GitHub).',
   };
-  return new Error(messages[code] || error?.message || 'Authentication failed. Please try again.');
+  return new Error(messages[code] || (error instanceof Error ? error.message : '') || 'Authentication failed. Please try again.');
 }
+
+const ROLE_LEVELS: Record<string, number> = { viewer: 1, editor: 2, admin: 3 };
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   profile: null,
   loading: false,
   initialized: false,
+  role: 'editor',
   session: null,
 
   setProfile: (profile) => set({ profile }),
@@ -76,13 +90,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   initialize: async () => {
     return new Promise<void>((resolve) => {
       const unsubscribe = onAuthStateChanged(auth, async (user) => {
-        set({
-          user,
-          session: user ? { user } : null,
-          initialized: true,
-        });
-
         if (user) {
+          // Extract role from Firebase custom claims
+          const tokenResult = await user.getIdTokenResult();
+          const role = (tokenResult.claims.role as string) || 'editor';
+          const validRole = ['admin', 'editor', 'viewer'].includes(role)
+            ? (role as 'admin' | 'editor' | 'viewer')
+            : 'editor';
+
+          set({
+            user,
+            role: validRole,
+            session: { user },
+            initialized: true,
+          });
+
           // Fetch profile from backend
           try {
             await get().fetchProfile();
@@ -90,14 +112,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             // Profile may not exist yet for new users
           }
         } else {
-          set({ profile: null });
+          set({
+            user: null,
+            role: 'editor',
+            session: null,
+            profile: null,
+            initialized: true,
+          });
         }
 
         resolve();
       });
 
       // Store unsubscribe for cleanup if needed
-      (window as any).__authUnsubscribe = unsubscribe;
+      (window as Window & { __authUnsubscribe?: () => void }).__authUnsubscribe = unsubscribe;
     });
   },
 
@@ -134,7 +162,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         user,
         session: { user },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw mapFirebaseError(error);
     } finally {
       set({ loading: false });
@@ -162,7 +190,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         user,
         session: { user },
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw mapFirebaseError(error);
     } finally {
       set({ loading: false });
@@ -170,6 +198,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   signInWithOAuth: async (provider) => {
+    // A second click cancels Firebase's first popup request.
+    if (get().loading) return;
+    set({ loading: true });
     const authProvider = provider === 'google' ? googleProvider : githubProvider;
 
     try {
@@ -204,20 +235,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       } catch {
         // Non-critical
       }
-    } catch (error: any) {
-      if (error?.code === 'auth/popup-closed-by-user') {
-        throw new Error('Sign-in popup was closed');
-      }
-      if (error?.code === 'auth/unauthorized-domain') {
-        throw new Error('Add domain in Firebase console');
-      }
-      throw error;
+    } catch (error: unknown) {
+      throw mapFirebaseError(error);
+    } finally {
+      set({ loading: false });
     }
   },
 
   signOut: async () => {
     await firebaseSignOut(auth);
-    set({ user: null, session: null, profile: null });
+    set({ user: null, session: null, profile: null, role: 'editor' });
   },
 
   resetPassword: async (email) => {
@@ -256,5 +283,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       console.error('Update profile error:', error);
       throw error;
     }
+  },
+
+  hasRole: (minimumRole) => {
+    const userLevel = ROLE_LEVELS[get().role] ?? 0;
+    const requiredLevel = ROLE_LEVELS[minimumRole] ?? 0;
+    return userLevel >= requiredLevel;
   },
 }));

@@ -1,5 +1,5 @@
 /**
- * Predictify Currency Store v2
+ * PredictIQ Currency Store v2
  * ============================
  * Fetches live exchange rates from backend (/api/v1/currencies/rates).
  * Supports ALL currencies available from the exchange API (200+).
@@ -101,10 +101,10 @@ export const useCurrencyStore = create<CurrencyState>()(
           } else {
             throw new Error('Invalid rates response');
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           set({
             loading: false,
-            error: err.message ?? 'Failed to fetch exchange rates',
+            error: err instanceof Error ? err.message : 'Failed to fetch exchange rates',
           });
           // Keep existing rates (don't reset to fallback — use what we have)
         }
@@ -162,7 +162,7 @@ export const useCurrencyStore = create<CurrencyState>()(
       },
     }),
     {
-      name: 'Predictify-currency-v2',
+      name: 'PredictIQ-currency-v2',
       storage: createJSONStorage(() => localStorage),
       // Only persist currency selection, not the rates (re-fetch on load)
       partialize: (state) => ({ currency: state.currency }),

@@ -3,12 +3,15 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { useCurrencyStore } from '@/store/currencyStore';
 import ErrorBoundary from '@/components/ErrorBoundary';
+import ThemeProvider from '@/components/ThemeProvider';
 
 // ── Lazy-loaded pages (code splitting) ───────────────────
 const LandingPage = lazy(() => import('@/pages/LandingPage'));
 const AuthPage = lazy(() => import('@/pages/AuthPage'));
 const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
+const BudgetPage = lazy(() => import('@/pages/BudgetPage'));
 const NewEstimatePage = lazy(() => import('@/pages/NewEstimatePage'));
+const SharedEstimatePage = lazy(() => import('./pages/SharedEstimatePage'));
 const ResultsPage = lazy(() => import('@/pages/ResultsPage'));
 const EstimatesPage = lazy(() => import('@/pages/EstimatesPage'));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
@@ -30,48 +33,8 @@ function PageSpinner() {
 }
 
 // ── Theme Context ────────────────────────────────────────
-interface ThemeContextType {
-  theme: string;
-  setTheme: (theme: string) => void;
-}
+export { ThemeContext, useTheme } from '@/components/ThemeProvider';
 
-export const ThemeContext = createContext<ThemeContextType>({
-  theme: 'dark',
-  setTheme: () => {},
-});
-
-export const useTheme = () => useContext(ThemeContext);
-
-function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState(() => {
-    const saved = localStorage.getItem('Predictify-theme');
-    if (saved) return saved;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  });
-
-  const setTheme = (newTheme: string) => {
-    if (newTheme === 'system') {
-      const sys = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', sys);
-    } else {
-      document.documentElement.setAttribute('data-theme', newTheme);
-    }
-    localStorage.setItem('Predictify-theme', newTheme);
-    setThemeState(newTheme);
-  };
-
-  useEffect(() => {
-    setTheme(theme);
-  }, []);
-
-  return (
-    <ThemeContext.Provider value={{ theme, setTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
-}
-
-// ── Toast Management ─────────────────────────────────────
 interface Toast {
   id: string;
   type: 'success' | 'error' | 'info';
@@ -180,7 +143,7 @@ export default function App() {
           borderTopColor: '#1A56DB', borderRadius: '50%',
           animation: 'spin 0.8s linear infinite',
         }} />
-        <p style={{ fontFamily: 'Inter, sans-serif', fontWeight: 500 }}>Loading Predictify...</p>
+        <p style={{ fontFamily: 'Inter, sans-serif', fontWeight: 500 }}>Loading PredictIQ...</p>
       </div>
     );
   }
@@ -190,10 +153,17 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <BrowserRouter>
+            {import.meta.env.VITE_APP_ENV === 'preview' && (
+              <div role="status" style={{ padding: '12px 20px', textAlign: 'center', background: 'var(--bg-secondary)', color: 'var(--text-primary)', borderBottom: '1px solid var(--border-color)' }}>
+                UI preview — the backend is not connected. Estimates and saved project data are unavailable.
+              </div>
+            )}
             <Suspense fallback={<PageSpinner />}>
               <Routes>
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/auth" element={<AuthPage />} />
+                <Route path="/budgets" element={<RequireAuth><BudgetPage /></RequireAuth>} />
+                <Route path="/share/:token" element={<SharedEstimatePage />} />
                 <Route
                   path="/dashboard"
                   element={<RequireAuth><DashboardPage /></RequireAuth>}

@@ -2,22 +2,27 @@
 Predictify API — Health Check
 Exposes model status, training metrics, DB connectivity, and Firebase status.
 """
+import asyncio
 import time
+
 import structlog
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from ml.inference import predictor
-from app.core.database import get_db
+
 from app.core.config import settings
+from app.core.database import get_db
 
 router = APIRouter()
 logger = structlog.get_logger()
 
 # Track application start time for uptime reporting
-_start_time = time.time()
+_start_time = time.monotonic()
+READINESS_TIMEOUT_SECONDS = 5.0
 
 
 @router.get("/health")
-async def health_check():
+@router.get("/ready")
+async def health_check(response: Response):
     """
     Comprehensive health check — verifies DB, ML model, and reports uptime.
     Used by load balancers, Docker HEALTHCHECK, and monitoring tools (D2).
@@ -27,12 +32,19 @@ async def health_check():
     # DB connectivity check
     db_status = "unknown"
     try:
-        pool = await get_db()
-        result = await pool.fetchval("SELECT 1")
+        # Include pool acquisition in the deadline: a saturated pool must not
+        # leave health probes queued indefinitely during an outage.
+        async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
+            pool = await get_db()
+            result = await pool.fetchval("SELECT 1")
+            # Connectivity alone cannot prove authorization's required schema.
+            await pool.execute('SELECT role_managed, role_sync_pending, role_sync_after FROM profiles LIMIT 0')
+            # The planner remains available in both release modes.
+            await pool.execute('SELECT id, user_id, inputs_json, created_at FROM budgets LIMIT 0')
         db_status = "connected" if result == 1 else "error"
     except Exception as e:
         db_status = f"error: {type(e).__name__}"
-        logger.warning("health_check_db_fail", error=str(e))
+        logger.warning("health_check_db_fail", error_type=type(e).__name__)
 
     # Firebase status (check if SDK initialized)
     firebase_status = "unknown"
@@ -46,14 +58,20 @@ async def health_check():
     # Overall status: healthy only if all critical services are up
     all_healthy = (
         db_status == "connected"
-        and predictor.is_ready
+        and (settings.RELEASE_MODE == "manual_budget" or predictor.is_ready)
         and firebase_status == "initialized"
     )
 
-    uptime_seconds = int(time.time() - _start_time)
+    uptime_seconds = int(time.monotonic() - _start_time)
+    response.status_code = 200 if all_healthy else 503
 
     return {
         "status": "healthy" if all_healthy else "degraded",
+        "release_mode": settings.RELEASE_MODE,
+        "capabilities": {
+            "manual_budget": db_status == "connected" and firebase_status == "initialized",
+            "automatic_prediction": db_status == "connected" and predictor.is_ready and firebase_status == "initialized",
+        },
         "version": settings.APP_VERSION,
         "uptime_seconds": uptime_seconds,
         "services": {
@@ -63,3 +81,9 @@ async def health_check():
         },
         **model_info,
     }
+
+
+@router.get("/live")
+async def liveness():
+    """Process liveness independent of external dependency readiness."""
+    return {"status": "alive"}

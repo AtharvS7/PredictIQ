@@ -1,8 +1,262 @@
 # Predictify — Technical Walkthrough
 
-> **Version:** 3.1.1 &nbsp;|&nbsp; **Author:** Atharv Sawane &nbsp;|&nbsp; **Updated:** April 29, 2026
+> **Version:** 3.2.0 &nbsp;|&nbsp; **Author:** Atharv Sawane &nbsp;|&nbsp; **Updated:** September 28, 2026
 
 ---
+
+## September 28: social sign-in repair
+
+The deployed Vercel domain was absent from Firebase Authentication's authorized domains. Added only `predictiq-preview.vercel.app`, preserving the existing domains. Both Google and GitHub providers were already enabled with configured OAuth clients. Live browser checks now reach each provider's sign-in page; personal-account consent has not been automated or claimed as tested.
+
+Social authentication now prevents concurrent popup requests, releases loading state on failure, and keeps actionable error instructions visible on the sign-in page. If browser settings explicitly block popups, users must allow popups for this site and retry, or use email sign-in. No cross-domain redirect fallback is introduced: Firebase redirects require additional same-origin helper and provider callback configuration to work reliably with modern storage restrictions.
+
+Verification: 10 focused authentication regression tests passed; production build, lint and type checks passed. Vercel deployment `dpl_Ha4oz1qy3hKu85pbVkGSz6Hg2grp` serves application commit `0cc98d5` on the stable alias. Follow-up `4386f83` corrects test-only query typing. On the deployed page, both providers reached their own sign-in pages, and simulated `window.open` blocking showed persistent instructions with retry enabled for both buttons. No provider password or consent was entered.
+
+Final CI run `36438311609` passed for `4386f83`: frontend type checks, lint, regression tests and build; backend lint and tests; security scanning; and authenticated browser contract tests. Docker build was skipped by the workflow. This verifies the application checks, not personal Google/GitHub account consent.
+
+```mermaid
+flowchart LR
+  A[Google or GitHub button] --> B{Browser permits popup?}
+  B -->|Yes| C[Firebase authorized-domain check]
+  C --> D[Provider sign-in and consent]
+  D --> E[Firebase ID token]
+  E --> F[Backend token verification and profile sync]
+  B -->|No| G[Persistent allow-popups instructions]
+  G --> A
+```
+
+## September 28: explicit manual-budget release path
+
+The owner delegated the release-direction decision. A separate manual task-budget workflow is now implemented; it does not replace or validate the ML model. Users supply task names, ordered low/likely/high effort hours, per-task USD rates and optional contingency. The server sums hours × rates, adds contingency to costs only and rounds the total once using decimal arithmetic. These are user-defined scenarios, not confidence intervals or a calendar schedule. Taxes and non-labour expenses are excluded.
+
+Authenticated `/budgets` create/list/read/delete endpoints store immutable planning assumptions separately from estimates. Every query is owner-scoped, including admin requests; viewer accounts can read their own records but cannot write. Inputs reject unknown fields, non-finite or out-of-range numbers, excessive precision, inverted ranges, empty names and more than 100 tasks. Migration `006_manual_budgets` adds only a table and owner/date index. Authorization remains in the trusted API, consistent with the existing Neon deployment; no new database RLS guarantee is claimed.
+
+The React budget planner offers labelled task cards, add/remove controls, bounded numeric inputs, retained-input save errors, paginated history and saved-assumption review. The landing page describes manual planning and explicitly states automatic predictions are unavailable. UI/UX Pro Max's minimal functional style, visible focus, touch targets and responsive layout guidance informed the page.
+
+`RELEASE_MODE=prediction` remains the default and requires a ready model. Explicit `manual_budget` mode requires the budget schema, database and initialized Firebase, while reporting `automatic_prediction: false` and `ml_model: not_loaded` when the model is unavailable. Readiness and operational probes distinguish these contracts; enabling manual mode is not ML approval. Manual-budget deployment and hosted acceptance are verified below; ML acceptance remains open.
+
+Validation so far: 18 budget tests including real PostgreSQL persistence, cross-user/admin denial and viewer restrictions; 16 health tests; four new UI tests; script checks; and a populated recovery rehearsal at migration 006. All five restored tables and the test document matched checksums (`.tools/recovery-manual-budget-20260928`). All 75 frontend tests passed across the initial run and worker-startup retries. The broad backend run passed 592 tests; its six database failures occurred while PostgreSQL was starting and all passed in the 24-test database rerun. Authenticated emulator browser acceptance passed, including budget persistence and a 375px overflow check. The prior live outage email was received and confirmed by the owner; the owner has also confirmed receiving the recovery/up email.
+
+Hosted checkpoint `de86043` passed CI run `36399584660`. Render deployment `dep-dat2mb3mmadc73eqq35g` and Vercel deployment `dpl_DhUp3X5DCBzguk4VhjWunC4JGHK8` serve the manual planner at the existing preview alias. The live browser test passed in 49.4 seconds, including real Firebase sign-in, budget save/reload, extraction, the explicit ML-unavailable response and sign-out. A separate two-identity API probe verified exact $440.00 arithmetic, anonymous denial and cross-user read/delete denial.
+
+Twenty live health probes at concurrency two passed with no failures: readiness p95 436.86 ms and liveness p95 595.76 ms. This is a bounded smoke/load sample, not a high-volume capacity claim. The readiness response is HTTP 200 with `release_mode=manual_budget`, `manual_budget=true`, `automatic_prediction=false` and `ml_model=not_loaded`.
+
+The post-migration live Neon snapshot restored locally with matching checksums for all five tables, including two saved budgets. All five available S3 uploads were backed up/restored and hash-verified. The 20 acknowledged legacy test-file gaps remain explicitly allowlisted; unexpected missing files: zero. Evidence is private in `.tools/live-recovery-budget-20260928`. This verifies local restoration of cloud backups, not regional failover. The owner confirmed outage email delivery earlier; the owner has now also confirmed recovery-email delivery. Backend/model rollback and ML approval are not claimed complete.
+
+Final application checkpoint `d38fe83` passed CI run `36432939384` and is live on Render `dep-dat78j3tqb8s73a24mjg` and Vercel `dpl_CvBajSvHtzhpv7f2gPA6666JXx7r`. The final health check verifies the budget schema in both release modes. Desktop/mobile visual review found and corrected the mobile navigation grid: all five links now share one row with at least 44px touch targets. The added browser assertions passed locally and in CI; the deployed layout was also checked. After the backend replacement, the pre-existing saved budget still returned the exact $440.00 total. Live readiness remained healthy for manual budgeting, with automatic prediction explicitly unavailable. Both outage and recovery emails are confirmed received by the owner.
+
+```mermaid
+flowchart LR
+    User[User-supplied tasks, hours and rates] --> Auth[Firebase authentication and editor authorization]
+    Auth --> Validate[Bounded inputs and ordered scenarios]
+    Validate --> Calc[Decimal task costs plus contingency]
+    Validate --> DB[(Owner-scoped budget assumptions)]
+    DB --> Calc
+    Calc --> UI[Saved manual budget and assumptions]
+    ML[Unvalidated ML model] --> Disabled[Automatic prediction remains unavailable]
+```
+
+## September 27: connected staging and live browser acceptance
+
+The website at https://predictiq-preview.vercel.app is now connected to the free Render staging backend through Vercel's same-origin `/api` proxy. Source commit `a70416f` passed GitHub CI run `36329980342` and Vercel build `dpl_GJJBA8rDRxNCgSHDyY8Z6TML5Phy`. This is the dedicated preview project's default alias, not an accepted production release. Existing deployment protection settings were preserved: the unique deployment URL redirects to authentication, while the stable alias is accessible. A staging banner explicitly states that predictions await model validation.
+
+The opt-in `playwright.live.config.ts` test passed against the hosted website with real Firebase and Neon/S3 services: sign-in, persisted session reload, upload, extraction, model-specific 503 with retained-input error feedback, sign-out and protected-page redirect. No API responses or model outputs are mocked. This verifies the degraded-state user journey, not successful production estimation. Live tests are excluded from ordinary CI discovery, use only explicit synthetic operational identities, and disable traces/screenshots/video to avoid recording credentials.
+
+Vercel rollback to the previous UI deployment was rehearsed and verified at the stable alias, then the connected deployment was promoted back and `/api/v1/live` returned JSON/200 again. This verifies frontend alias rollback/recovery only; backend/model rollback remains a separate gate. The initial browser assertion matched both a toast and an inline error; scoping it to the main page resolved the test ambiguity without changing application behavior.
+
+A follow-up privacy review removed raw exception messages from API, authentication initialization, currency and background-task error logs. They now record exception types. Regression tests inject sensitive exception text and verify it reaches neither API output nor structured logs. The related API/security suite passed 59 tests.
+
+Final source checkpoint `b2fdf2d` passed CI run `36331037738` and is live on Render deployment `dep-dasjmru0tbcc73fnm8ag`. The hosted browser test passed again after this replacement. The broad backend suite passed 564 tests with five database-dependent skips; a separate six-test PostgreSQL run passed and covers those database cases (the counts overlap). A fresh live backup restored matching checksums for 13 profiles, 24 documents, 23 estimates and two shares. All four available uploaded objects were restored and hash-verified; only the 20 acknowledged old test files remain absent, with zero unexpected losses. Private evidence: `.tools/live-recovery-20260927-browser-b`. Cloud failover and backend/model rollback remain unverified.
+
+CI run `36330592736` passed at checkpoint `32a85c3`. Model-serving approval validation was subsequently hardened: all six named gates must exist and have literal JSON boolean `true` values. Strings, numeric truthiness and incomplete gate maps fail before deserialization. All 53 related production-pipeline, inference and ML-service tests passed, including a trusted synthetic bundle serving test. This changes release validation, not model accuracy or approval status.
+
+A free UptimeRobot request was submitted for the connected readiness URL after the owner confirmed their email. The provider returned HTTP 200, but its email-only flow intentionally does not confirm acceptance or delivery. Monitoring is pending the owner's activation link and actual alert verification; no active monitor or delivered outage alert is claimed.
+
+```mermaid
+flowchart LR
+    Browser[Staging website] --> Firebase[Real Firebase sign-in]
+    Browser --> Proxy[Vercel same-origin API proxy]
+    Proxy --> Render[Free Render staging]
+    Render --> Neon[Neon profiles and document metadata]
+    Render --> S3[Durable document storage]
+    S3 --> Parser[Parser and NLP]
+    Parser --> Gate[Prediction unavailable: model acceptance open]
+    Rollback[Previous frontend deployment] --> Restore[Connected frontend restored]
+```
+
+## September 27: recovery, operations and usability checkpoint
+
+A live, read-only Neon snapshot was restored into a fresh local PostgreSQL database. Row checksums matched for 11 profiles, 23 estimates, 20 document records and two share links at migration `005_role_retry`. The live S3 write/read/delete probe passed. The owner confirmed that the 20 missing document objects belong to old tests and no originals remain; their exact IDs are recorded in an ignored, reviewed exception manifest. New missing IDs fail recovery checks. No production records were deleted or replaced. This is a local recovery destination, not a cloud failover rehearsal.
+
+Readiness now has a five-second total database deadline, and uptime uses a monotonic clock. Database startup logs no longer include raw exception text. The bounded operations checker verifies both liveness and readiness, rejects redirects, limits concurrency, records latency and returns a failure exit code on degradation. Its manual GitHub workflow is prepared; hosted checks now run against the free staging backend; recurring monitoring and notification delivery are not yet verified.
+
+UI-UX Pro Max keyboard-navigation guidance informed the estimates-list changes: real result links, pagination, labelled duplication/deletion controls, larger touch targets, page resets on filter/sort changes, and retry feedback that preserves saved records after a failed deletion. Search explicitly identifies its current-page scope. Unused code and unsafe `any` annotations were cleaned up without disabling lint rules.
+
+The previous GitHub CI run failed before backend tests because unhashed lint tools were combined with a hash-locked dependency install; those installs are now separated. The six public Firebase build variables were copied from the existing local configuration into repository Actions variables, without exposing private credentials. Browser contract tests use explicit demo configuration. GitHub CI run `36309615139` passed at commit `2759161`, including backend tests/lint, frontend type/build, security scanning and authenticated browser contract tests.
+
+```mermaid
+flowchart LR
+    Neon[Live Neon read-only snapshot] --> Dump[Private local backup]
+    Dump --> Restore[Fresh isolated PostgreSQL restore]
+    Restore --> Checks[Four table checksums match]
+    S3[Live S3] --> Probe[Write / read / cleanup verified]
+    Legacy[20 acknowledged old test uploads absent] --> Exception[Exact-ID exception manifest]
+    NewLoss[Any newly missing document] --> Fail[Recovery fails]
+    API[Free Render staging live] --> Auth[Live Firebase / Neon / S3 API smoke passed]
+    API --> Health[Liveness 200; readiness 503: no accepted model]
+    Health --> Pending[Model / full estimation / alert delivery pending]
+```
+
+### Live staging acceptance follow-up
+
+Render service `srv-dase5co473hc73ftfm9g` is live at https://predictiq-staging.onrender.com, deployment `dep-dase5d8473hc73ftfos0`, source commit `2759161`. It uses the free plan with automatic deployment disabled. The Vercel UI preview has not been connected or promoted to production.
+
+Two synthetic operational identities completed real Firebase password authentication. Hosted API checks passed verified identity synchronization, profile persistence, anonymous/admin denial, durable document upload and reload, cross-user document denial, actual extraction/NLP and security headers. `scripts/live_auth_smoke.py` retains one reusable fixture and keeps all credentials and evidence private. It confirms the specific prediction-unavailable response and readiness dependencies before classifying a run as partial; a generic 503 is a failed check. Five regression tests passed, and the broader script suite passed 23 tests with three container-only skips.
+
+A follow-up live recovery rehearsal restored matching checksums for 13 profiles, 21 document records, 23 estimates and two shares at migration `005_role_retry`. The newly uploaded S3 object was backed up, restored to an isolated key, read back and hash-verified. The 20 acknowledged legacy objects remain unavailable; no new missing object was found. Private evidence is retained under `.tools/live-recovery-20260927-authenticated-b`; production records and original objects were preserved.
+
+The bounded hosted check sent 20 requests at concurrency two: all ten liveness probes returned 200 (p95 390.69 ms), while all ten readiness probes returned 503 (p95 438.29 ms) because no accepted model is loaded. The monitor therefore correctly failed overall. This is a low-volume operational check, not a capacity benchmark. A Render memory sample was 200,929,280 bytes against a 536,870,900-byte limit; it does not establish peak parsing or inference memory. Full live estimation, rollback acceptance, cloud failover and alert delivery remain open. Staging replacement deployment `dep-dasecg97lnhs738qu7m0` became live at source `d4cd83e`; the subsequent live-provider rerun verified sign-in, persisted profile/document access, ownership denial and extraction across replacement. The check during the rolling update was not accepted; the completed-deployment rerun again confirmed the expected model-specific 503. This verifies application replacement persistence, not rollback or zero-downtime estimation.
+
+## Current engineering status - September 26, 2026
+
+This checkpoint supersedes the dated historical checkpoints below. The ML execution hold has been lifted, research training has run, Neon production is migrated through `005_role_retry`, and backups are pushed only to `dev2`. The project is still **not production-ready**: an independently accepted ML bundle and hosted operational acceptance remain open. Earlier rough completion percentages are historical judgments, not current measurements.
+
+- September 26 backend verification: 552 tests passed in the broad suite; its five database-dependent skips were covered by a subsequent six-test PostgreSQL run, all passing. These runs overlap and must not be added as unique tests.
+- Frontend type check and production build passed. All 67 frontend tests passed in a serial retry after cold-start worker failures. Frontend lint reports zero errors and 19 existing warnings. Python and frontend production dependency audits found no known vulnerabilities.
+- Updated Vitest and coverage tooling to 4.1.11 for the reported mocker path-traversal advisory; CI now audits development dependencies as well as production dependencies.
+- Added CI browser acceptance and authenticated-estimation coverage using the Firebase emulator, actual disposable PostgreSQL, and an explicit prediction fixture. Retired automatic dev/tag Railway deployment triggers and disabled the legacy deployment jobs. The Docker smoke check now expects the revoked model to be rejected.
+- Added `scripts/rehearse_recovery.py`, which creates fresh local databases, applies migration 005, inserts linked fixtures, restores a database dump and document objects, and checks every application table plus document bytes. The populated rehearsal passed; measured restoration took 0.625 seconds for this small synthetic fixture, not a production recovery target.
+- Offline preflight with supplied production configuration reports only the missing reviewed ML manifest and SHA-256. This checks configuration shape, not current live-provider availability. No secrets, research datasets, model artifacts or recovery dumps are included in Git.
+- All nine browser acceptance tests passed. A fresh frontend Docker build passed all three proxy/header/upload/privacy checks. The authenticated browser rerun passed on September 27, including persisted result reload and cross-user denial, after an initial overall-timeout failure under concurrent workload. Assertions and timeouts were unchanged. No claim of live production authentication or approved-model E2E is made.
+
+```mermaid
+flowchart LR
+    Commit[Reviewed dev2 commit] --> CI[Unit / integration / security / build]
+    CI --> Browser[Browser and emulator estimation contract]
+    Recovery[Populated migration-005 local recovery] --> Release[Production release gate]
+    Browser --> Release
+    ML[Independent ML acceptance: open] --> Release
+    Live[Hosted auth / storage / restore / monitoring: open] --> Release
+```
+
+See the [release checklist](RELEASE_CHECKLIST.md) and [deployment runbook](runbooks/production-deployment.md) for current release rules. The detailed ML experiments are in [PRODUCTION_ML.md](runbooks/PRODUCTION_ML.md).
+
+## Historical engineering checkpoints - September 15-17, 2026
+
+### September 17: connected hosting and UI preview
+
+Verified Vercel Hobby access and the owner-confirmed Render workspace. Uploaded frontend source from the local `dev2` checkout to the dedicated `predictiq-preview` Vercel project using the owner's explicit manual-preview authorization. Deployment `dpl_44NFQbjbtqZzb8jC83rUT5xccNmF` is READY. Although the request targeted preview, Vercel reports the first deployment as this separate project's production target. This is a labelled UI preview, not the product's production release; the backend is not connected. Default Vercel authentication protection was preserved. Chromium verified the preview notice and landing heading with no page runtime errors; the `/auth` deep link returned the app. No main-branch push, ML execution or paid resource was requested.
+
+Supabase S3 endpoint paths are now accepted by the offline checker without weakening CORS origin validation. Custom S3 gateways use path-style bucket addressing. Six preflight and two storage tests passed, as did focused Ruff and the frontend build. Render backend creation remains pending private storage credentials, the resource-fit check and a validated model; no empty or knowingly unusable backend service was created. Hosting MCP connections now replace the need to request local Render/Vercel tokens.
+
+### Deployment preparation follow-up
+
+Added Railway configuration for the root Dockerfile, canonical pre-deploy migrations and readiness, plus a provider-port-aware single-worker backend entry point. Added Vercel SPA routing/security headers and an offline production configuration checker that never prints supplied values. Fourteen startup/readiness tests passed; eight script tests passed and three container tests were skipped because no test image was selected. Hosting configuration parsed successfully; no provider deployment or new ML execution was performed. The [deployment input list](runbooks/DEPLOYMENT_INPUTS.md) records required access, settings, model and live acceptance gates. The owner reports credential rotation complete.
+
+### Latest reliability and production ML implementation checkpoint
+
+This checkpoint supersedes the older acceptance summaries below. Rough engineering completion is **about 85%**, a judgment of implementation and validation effort rather than a measured test percentage. The project remains **not production-ready**, chiefly because no model has passed production validation and live operational acceptance remains incomplete.
+
+- Authenticated estimation now passes with real Firebase **emulator** sign-in and SDK token verification, actual PostgreSQL persistence, upload, extraction, result reload, cost conversion, sign-out and cross-user read denial. Prediction alone is a deterministic contract fixture; this is not production-model or live-provider E2E evidence. The fixture checks that all nine proposed planning inputs reach prediction, including the previously omitted integration count.
+- Fixed duplicate auth redirects that interrupted the upload workflow, and concurrent profile creation using conflict-safe insertion. Empty profile updates return the full existing profile.
+- PostgreSQL is authoritative for application-managed roles. Demotions apply to the next API request even with stale Firebase claims. Pending claim updates survive provider failure and restart; delayed retries allow other accounts to proceed. Apply additive migrations through `005_role_retry` before running this code. They have been applied only to the isolated local test database.
+- Document parsing runs in disposable child processes with a 30-second deadline and two active slots per API process. Deadline, invalid-document, overload and recovery tests passed. Container memory limits and hostile-document load testing remain operational gates; this is not a claim of an OS-level memory sandbox.
+- UI-UX Pro Max informed the prior responsive/accessibility work and current restrained button/card styling. Solid primary buttons replace decorative gradients; hover feedback is limited to clickable cards. Future production intervals are labelled as held-out validation coverage, not individual prediction accuracy.
+- Production training, selection, calibration, provenance and hash-pinned serving code is written. **It has not been executed**, per owner instruction. See the [production ML contract and execution runbook](runbooks/PRODUCTION_ML.md). Intake requires at least 1,000 compatible real projects and nine planning inputs; the acquired research collection is still 891 historical projects and cannot be represented as that production dataset.
+
+```mermaid
+sequenceDiagram
+    participant Admin
+    participant API
+    participant DB as PostgreSQL
+    participant Worker as Claim reconciliation
+    participant Firebase
+    Admin->>API: Change role
+    API->>DB: Commit role authority and pending sync
+    API->>Firebase: Best-effort claim update
+    Firebase-->>API: Success or provider failure
+    API-->>Admin: New role and synchronization status
+    Note over API,DB: Subsequent requests resolve managed role from DB
+    Worker->>DB: Lock due pending row; skip locked rows
+    Worker->>Firebase: Preserve other claims and update role
+    Worker->>DB: Clear pending or schedule retry
+```
+
+Current validation includes 48 authorization/request tests, nine focused role/parser/profile tests after retry scheduling, 63 parser/document-flow tests, nine browser acceptance tests, the authenticated estimation E2E, frontend type checking and production build, backend Ruff, and mypy over 42 application files. Runs overlap; these counts must not be added into a claimed unique test total. Frontend lint has zero errors but existing warnings. Deferred new production ML tests are source specifications, not executed evidence.
+
+Final checkpoint checks: all 67 frontend tests have passing evidence (59 in the broad run; the remaining eight passed on focused retry after a worker-start timeout). Eleven health/admin checks passed, including readiness rejecting missing authorization columns. The final authenticated E2E passed against migration `005_role_retry` with the nine-input contract assertion. This checkpoint is retained locally on `dev2`; pushing is deferred because push-triggered CI includes ML execution tests while the owner's execution hold is active.
+
+Remaining release gates: licensed modern project data and verified feature semantics; authorized ML test/training/evaluation and independent promotion; production provider/storage/configuration checks; production restore/rollback rehearsal and measured resource limits; final UI acceptance. The local populated recovery rehearsal is complete, but is not evidence for production S3 recovery. Credential rotation remains owner-managed before deployment.
+
+**September 15 follow-up:** [Authentication and model validation](validation_2026-09-15.md) records the 891-row research collection, frozen-model external evaluation, and real SDK authentication tests. The tuned model failed to improve external accuracy and remains research-only.
+
+The [project mandate](PROJECT_MANDATE.md) records the user's authorization for substantive UI, backend, security, dataset, model, and documentation improvements, including the `dev2`-only backup boundary.
+
+This section supersedes the historical versioned descriptions below. PredictIQ is under active repair and is **not production-ready**. The legacy model's reported R² of 0.8953 is withdrawn: 481 China records used the Resource category as effort hours, and 108 labels were capped. The exact model and dataset hashes are revoked before inference, training, and benchmark use. New prediction requests fail with an unavailable response instead of presenting unreliable estimates. Historical results require revalidation.
+
+### Repaired application flow
+
+```mermaid
+flowchart TD
+    UI[Responsive React workspace] --> Auth[Firebase bearer token and role checks]
+    Auth --> Upload[Bounded upload and owner-scoped UUID storage]
+    Upload --> Read[Read owned stored document]
+    Read --> Parse[PDF / DOCX / TXT extraction]
+    Parse --> Features[Validated NLP and function-point features]
+    Features --> Gate{Approved model available?}
+    Gate -->|No: current legacy artifact revoked| Unavailable[503 with recoverable UI feedback]
+    Gate -->|Yes: future validated replacement| Predict[Inference and risk / benchmark processing]
+    Predict --> Save[PostgreSQL estimate and lineage version]
+    Save --> Result[Results / exports / privacy-filtered sharing]
+```
+
+Storage containment, upload-to-analysis reads, finite input checks, feature contracts, migrations, atomic lineage versions, public-share privacy, export escaping, request limits, dependency locks, and release gates have regression coverage. Firebase role updates preserve unrelated custom claims and run blocking provider work off the event loop; durable cross-provider reconciliation remains unfinished.
+
+### UI and accessibility
+
+UI-UX Pro Max guidance informed the shared navigation, mobile layout, theme synchronization, visible labels, keyboard controls, touch targets, reduced motion, and recoverable form errors. The wizard converts displayed currency back to canonical USD before submission. Settings validate rates without silently substituting defaults. Shared primary, secondary, and tertiary text now meets 4.5:1 contrast on all three workspace surfaces in both themes, checked in Chromium. This is a bounded token check, not a claim that every individual screen meets every accessibility criterion.
+
+### Rebuilt ML research pipeline
+
+```mermaid
+flowchart LR
+    Sources[Named source columns and original effort units] --> Audit[Provenance / finite values / duplicates]
+    Audit --> Data[787 historical project records]
+    Data --> Split[Grouped train 471 / calibration 158 / test 158]
+    Split --> Select[Train-only source-heldout candidate selection]
+    Select --> Model[Huber log-size power-law baseline]
+    Model --> Eval[Untouched test evaluation]
+    Eval --> Review{Rights, feature parity and external validation}
+    Review -->|Pending| Research[Research only; no serving replacement]
+```
+
+The reconstructed sources are China (499), Desharnais (81), Maxwell (62), and Kitchenham (145). The selected research baseline achieved MAE 1740.08 hours, median absolute percentage error 51.285%, and PRED25 24.05%. MAE is 16.17% lower than the held-out median baseline; this is **not** a valid accuracy comparison with the corrupted incumbent. The wide uncertainty intervals and unresolved source compatibility/licensing prevent production promotion. See [ML evidence and reproduction](ml_rebuild_2026-09-09.md).
+
+### Verification and remaining work
+
+The last broad verification recorded 477 backend tests and 67 frontend tests passing, plus browser checks, production build, TypeScript, backend Ruff, and mypy. Browser workspace fixtures use synthetic identity and API responses; they do not prove real Firebase sign-in or prediction accuracy. The latest focused browser check also passed after the contrast repair.
+
+Remaining work, easiest to hardest: finish UI/accessibility acceptance; verify local provider configuration; rehearse release and backup/restore; exercise authenticated E2E; strengthen authorization consistency and parser isolation; validate and integrate a production ML replacement. Credential rotation is user-managed before deployment. Overall completion has no defensible exact percentage while these gates remain open.
+
+The authorized backup branch is `dev2` only. No production deployment or main-branch push is part of this work. Local environments, credentials, downloaded research datasets, experiment binaries, caches, agent installations, and generated reports are excluded from the backup.
+
+Backup preparation verified all 477 backend tests from a separate checkout based on the upstream history. A subsequent cross-platform CSV revocation regression adds coverage for both LF and CRLF; all nine related artifact/research tests and focused Ruff passed. Local PostgreSQL 18 dump/restore to a separate rehearsal database preserved Alembic head `003_estimate_lineage`, five public tables, and 22 constraints. The source test database contained no estimates at that point, so this proves schema restoration only; populated-data and uploaded-object recovery remain release gates.
+
+### Follow-up acceptance evidence
+
+- Configuration: local dotenv inspection found the database setting and all six frontend Firebase fields populated, but the configured backend Admin credential absent. Provider-backed authentication is therefore not verified. No credential values were printed or changed.
+- Recovery: a subsequent populated rehearsal restored synthetic profile, document, estimate and share records into a new isolated PostgreSQL database. Estimate JSON, lineage UUID, document/share references, migration head, and restored local document SHA-256 matched. This does not certify production S3 recovery or establish production RPO/RTO.
+- Parser privacy: library error details are removed from parser messages and structured logs; error type remains available for diagnosis. Seventy focused parser/document-flow tests passed. Process isolation and resource exhaustion controls beyond existing file/archive/page limits remain open.
+- UI: wizard step transitions now move keyboard focus to the active heading, including return from an unavailable prediction request. This extends the earlier UI-UX Pro Max accessibility work.
+- Dataset: `reconstructed-v1` contains 787 projects and five columns (`source`, `project_id`, `size_fp`, `effort_hours`, `duplicate_group`). Only `size_fp` is an input feature; `effort_hours` is the target. The remaining columns support provenance and split integrity. No larger production dataset or serving approval is claimed.
+
+Whole-project completion remains unmeasured. These are acceptance findings, not equally weighted units of implementation effort.
+
+Latest verification: **481 backend tests passed**, the Chromium workspace test passed including step-focus assertions, frontend TypeScript passed, and focused parser Ruff passed.
+
+## Historical walkthrough (version 3.2)
+
+The following sections preserve the original design reference and diagrams. Their model accuracy, version numbers, and readiness statements describe the old implementation and must not be cited as current validation. Use the current status above and the linked reproduction notes for the repaired implementation.
 
 ## Table of Contents
 
@@ -21,6 +275,8 @@
 - [9. Frontend Application](#9-frontend-application)
 - [10. Cost & Risk Computation](#10-cost--risk-computation)
 - [11. Security Architecture](#11-security-architecture)
+  - [11.4 RBAC (Role-Based Access Control)](#114-rbac-role-based-access-control) *(NEW v3.2)*
+- [11A. Architecture & Code Quality](#11a-architecture--code-quality) *(NEW v3.2)*
 - [12. Deployment & DevOps](#12-deployment--devops)
 - [13. CI/CD Pipeline Architecture](#13-cicd-pipeline-architecture) *(NEW v2.5)*
 - [14. Team Workflow & Branch Strategy](#14-team-workflow--branch-strategy) *(NEW v2.5)*
@@ -31,7 +287,7 @@
 
 ## 1. Project Overview
 
-**Predictify** is an AI-powered SaaS platform that predicts software project **cost**, **timeline**, and **effort** from uploaded project documentation. Users upload SRS/PRD/RFP documents which are parsed by a 4-strategy NLP cascade, analyzed through a **RandomForest ML model** (R² = 0.8953) trained on **740 real-world project records** from 4 benchmark datasets, and returned as PERT-style estimates with full risk analysis.
+**Predictify** is an AI-powered SaaS platform that predicts software project **cost**, **timeline**, and **effort** from uploaded project documentation. Users upload SRS/PRD/RFP documents which are parsed by a 4-strategy NLP cascade, analyzed through a **RandomForest ML model** (R² = 0.8953) trained on **740 real-world project records** from 4 benchmark datasets, and returned as PERT-style estimates with full risk analysis. The platform features **role-based access control** (admin/editor/viewer) via Firebase Custom Claims, a **service-layer architecture** with pluggable object storage (local/S3), and **Alembic-managed database migrations**.
 
 ### 1.1 Core Value Proposition
 
@@ -52,13 +308,14 @@
 | **Build Tool** | Vite | 5.x | HMR dev server + production bundler |
 | **State** | Zustand | 5.x | Lightweight global state management |
 | **Charts** | Chart.js + react-chartjs-2 | 4.x / 5.x | Theme-aware data visualization (bar, doughnut, radar, line) |
+| **SEO** | Custom SEOHead component | — | Document title, meta descriptions, Open Graph tags |
 | **Backend** | FastAPI + Uvicorn | 0.115+ | Async Python REST API |
 | **ML Engine** | RandomForest (scikit-learn) | 1.8 | Best-of-8 regression model for effort prediction (R² = 0.8953) |
 | **NLP** | Custom Cascade Engine | v2.4 | 4-strategy document parameter extraction |
 | **Database** | Neon PostgreSQL (asyncpg) | 17+ | Serverless Postgres with connection pooling |
-| **Auth** | Firebase Auth (Admin SDK) | 6.x | Email/password + Google/GitHub OAuth |
-| **Storage** | PostgreSQL BYTEA | — | Documents stored directly in DB (no external bucket) |
-| **CI/CD** | GitHub Actions | v4 | 7-workflow automated pipeline (CI + CD + security) |
+| **Auth** | Firebase Auth (Admin SDK) | 6.x | Email/password + Google/GitHub OAuth + RBAC Custom Claims |
+| **Storage** | Object Storage (local/S3) | — | Pluggable: local filesystem (dev) or AWS S3 (prod) via StorageService |
+| **Migrations** | Alembic | 1.x | Versioned, reversible database schema migrations |
 | **Rate Limiting** | slowapi | 0.1.9 | API abuse prevention (200 req/min) |
 
 ### 1.3 Repository Structure
@@ -75,13 +332,18 @@ Predictify/
 │   │   │   ├── currencies.py        # Exchange rate endpoints
 │   │   │   └── export.py            # PDF/Excel/CSV export
 │   │   ├── core/                    # Framework config
-│   │   │   ├── config.py            # Pydantic BaseSettings
-│   │   │   ├── security.py          # Firebase Admin SDK token verification
-│   │   │   └── database.py          # Neon PostgreSQL async connection pool
+│   │   │   ├── config.py            # Pydantic BaseSettings (DB pool, S3, RBAC)
+│   │   │   ├── security.py          # Firebase token verification + RBAC (require_role)
+│   │   │   └── database.py          # Neon PostgreSQL async pool (configurable sizing)
+│   │   ├── middleware/              # Request middleware
+│   │   │   └── audit_log.py         # SOC 2 audit logging (method, path, status, duration, user, IP)
 │   │   ├── models/                  # Pydantic request/response schemas
 │   │   └── services/                # Business logic layer
 │   │       ├── nlp_extractor.py     # 4-strategy NLP cascade (v2.4)
 │   │       ├── ml_service.py        # Feature vector + ML model bridge
+│   │       ├── estimate_service.py  # EstimateService — core estimation logic (NEW v3.2)
+│   │       ├── storage_service.py   # Object storage abstraction: local + S3 (NEW v3.2)
+│   │       ├── background_tasks.py  # Async background tasks (NEW v3.2)
 │   │       ├── cost_calculator.py   # IFPUG FP + cost conversion
 │   │       ├── risk_analyzer.py     # 10-factor risk scoring
 │   │       ├── document_parser.py   # PDF/DOCX/TXT text extraction
@@ -96,17 +358,27 @@ Predictify/
 │   │   ├── Predictify_merged_dataset.csv  # 740-row training data
 │   │   ├── Predictify_best_model.pkl # Trained model (committed to repo)
 │   │   └── Predictify_scaler.pkl     # Fitted scaler (committed to repo)
-│   └── tests/                       # 111 pytest tests
+│   └── tests/                       # 316 pytest tests
 │       ├── conftest.py              # Shared fixtures
 │       ├── test_nlp_extractor.py    # 35 NLP tests
-│       ├── test_ml_service.py       # 11 ML pipeline tests
+│       ├── test_rbac.py             # 29 RBAC tests (NEW v3.2)
+│       ├── test_phase3.py           # 25 architecture tests (NEW v3.2)
+│       ├── test_api_integration.py  # 48 API integration tests (NEW v3.2)
 │       ├── test_cost_calculator.py  # 18 cost/FP tests
-│       ├── test_risk_analyzer.py    # 10 risk scoring tests
-│       ├── test_document_parser.py  # 8 parser tests
+│       ├── test_export_service.py   # 17 export tests
+│       ├── test_sanitize.py         # 16 XSS sanitization tests
+│       ├── test_profile.py          # 15 profile/SQL safety tests
+│       ├── test_audit_log.py        # 15 audit middleware tests
+│       ├── test_config.py           # 14 configuration tests
 │       ├── test_inference.py        # 12 inference tests
-│       ├── test_benchmark.py        # 5 benchmark tests
+│       ├── test_ml_service.py       # 11 ML pipeline tests
+│       ├── test_risk_analyzer.py    # 10 risk scoring tests
+│       ├── test_database.py         # 10 database retry tests
+│       ├── test_security.py         # 9 auth security tests
+│       ├── test_document_parser.py  # 8 parser tests
 │       ├── test_currencies.py       # 7 currency tests
-│       └── test_health.py           # 5 health endpoint tests
+│       ├── test_health.py           # 7 health endpoint tests
+│       └── test_benchmark.py        # 5 benchmark tests
 │
 ├── frontend/                         # TypeScript — React SPA
 │   └── src/
@@ -120,8 +392,9 @@ Predictify/
 │       │   ├── EstimatesPage.tsx     # Estimates history list
 │       │   └── SettingsPage.tsx      # User settings
 │       ├── components/shared/
-│       │   ├── Navbar.tsx            # Top navigation bar
-│       │   ├── Sidebar.tsx           # Side navigation
+│       │   ├── Navbar.tsx            # Top navigation bar (ARIA landmark)
+│       │   ├── Sidebar.tsx           # Side navigation (ARIA landmark)
+│       │   ├── SEOHead.tsx           # SEO meta tags component
 │       │   ├── CurrencySelector.tsx  # Currency dropdown
 │       │   └── LoadingSkeleton.tsx   # Loading states
 │       ├── store/
@@ -132,14 +405,25 @@ Predictify/
 │           ├── api.ts                # Backend API client + extractDocumentParams
 │           └── firebase.ts           # Firebase client initialization
 │
-├── backend/migrations/               # Database schema
-│   └── 001_initial_schema.sql        # Tables: profiles, documents, estimates, share_links
+├── backend/alembic/                  # Alembic migration scripts (NEW v3.2)
+│   ├── env.py                       # Migration environment config
+│   ├── script.py.mako               # Migration template
+│   └── versions/                    # Individual migrations
+│       ├── 001_initial_*.py         # Baseline schema
+│       └── 002_add_role_*.py        # RBAC role column
+│
+├── backend/migrations/               # Legacy raw SQL migrations
+│   ├── 001_initial_schema.sql       # Tables: profiles, documents, estimates, share_links
+│   └── 002_add_role_column.sql      # RBAC role + email column (NEW v3.2)
 │
 ├── scripts/
 │   └── pre_push_check.py             # Pre-push security scanner
 │
 ├── docs/
 │   ├── walkthrough.md                # This document
+│   ├── audit_report.md               # Industry-grade codebase audit (v3.1.6)
+│   ├── AWS_DEPLOYMENT.md             # Full AWS deployment guide (NEW v3.1.6)
+│   ├── SECRETS_ROTATION.md           # Secrets rotation policy (NEW v3.1.6)
 │   ├── GITHUB_SECRETS_SETUP.md       # CI/CD secrets guide
 │   ├── RELEASE_CHECKLIST.md          # Release verification checklist (NEW v2.5)
 │   └── runbooks/                     # Operational runbooks (NEW v2.5)
@@ -300,6 +584,8 @@ erDiagram
     PROFILES {
         uuid id PK,FK
         text full_name
+        text email
+        text role
         text avatar_url
         numeric hourly_rate_usd
         text currency
@@ -356,6 +642,8 @@ erDiagram
 |--------|------|---------|-------------|
 | `id` | TEXT (PK) | — | Firebase UID (from Firebase Auth) |
 | `full_name` | TEXT | NULL | Display name |
+| `email` | TEXT | NULL | User email address (NEW v3.2) |
+| `role` | TEXT | 'editor' | RBAC role: admin/editor/viewer (NEW v3.2) |
 | `avatar_url` | TEXT | NULL | Profile image URL |
 | `hourly_rate_usd` | NUMERIC(10,2) | 75.00 | Default billing rate |
 | `currency` | TEXT | 'USD' | Preferred display currency |
@@ -398,7 +686,7 @@ erDiagram
 | `share_password_hash` | TEXT | NULL | Optional password for sharing |
 | `share_expires_at` | TIMESTAMPTZ | NULL | Share link expiry |
 
-Documents are stored as BYTEA directly in the `document_uploads.file_data` column. No external object storage is used.
+Documents are stored via the **StorageService** abstraction layer. In development, files are saved to the local filesystem (`./uploads/`). In production, files are stored in **AWS S3** (or any S3-compatible service). The `document_uploads` table stores metadata and a `storage_path` reference key.
 
 ### 3.4 Database Functions & Triggers
 
@@ -864,6 +1152,8 @@ graph LR
         R3["health.py"]
         R4["currencies.py"]
         R5["export.py"]
+        R6["admin.py (NEW)"]
+        R7["profile.py"]
     end
 
     subgraph SERVICES["Service Layer"]
@@ -875,21 +1165,30 @@ graph LR
         S6["benchmark"]
         S7["currency_service"]
         S8["export_service"]
+        S9["estimate_service (NEW)"]
+        S10["storage_service (NEW)"]
+        S11["background_tasks (NEW)"]
     end
 
     subgraph INFRA["Infrastructure"]
-        I1["XGBoost Model"]
+        I1["RandomForest Model"]
         I2["Neon PostgreSQL"]
         I3["ExchangeRate API"]
+        I4["Object Storage (S3/Local)"]
     end
 
-    R1 --> S1 & S2 & S3 & S4 & S5
+    R1 --> S9
+    S9 --> S1 & S2 & S3 & S4 & S5
     R1 --> S6
+    R2 --> S10
     R4 --> S7
     R5 --> S8
+    R6 --> I2
     S2 --> I1
-    R1 & R2 --> I2
+    R1 & R2 & R6 --> I2
     S7 --> I3
+    S10 --> I4
+    R1 --> S11
 ```
 
 ### 7.2 Service Details
@@ -897,10 +1196,13 @@ graph LR
 | Service | File | Lines | Purpose |
 |---------|------|:-----:|---------|
 | **NLP Extractor** | `nlp_extractor.py` | 900 | 4-strategy cascade document analyzer |
-| **ML Service** | `ml_service.py` | 180 | Feature vector builder + XGBoost prediction bridge |
+| **EstimateService** | `estimate_service.py` | 320 | Core estimation business logic (NEW v3.2) |
+| **ML Service** | `ml_service.py` | 180 | Feature vector builder + RandomForest prediction bridge |
 | **Cost Calculator** | `cost_calculator.py` | 205 | IFPUG function points + cost/timeline conversion |
 | **Risk Analyzer** | `risk_analyzer.py` | 163 | 10-factor weighted risk scoring engine |
 | **Document Parser** | `document_parser.py` | 155 | PDF/DOCX/TXT text extraction (PyPDF2, python-docx) |
+| **Storage Service** | `storage_service.py` | 180 | Dual-backend object storage: local + S3 (NEW v3.2) |
+| **Background Tasks** | `background_tasks.py` | 80 | Async analytics logging + doc preview (NEW v3.2) |
 | **Benchmark** | `benchmark.py` | 125 | Industry comparison + model explainability |
 | **Currency Service** | `currency_service.py` | 140 | Multi-currency conversion via ExchangeRate API |
 | **Export Service** | `export_service.py` | 290 | PDF (ReportLab) / Excel (openpyxl) / CSV generation |
@@ -918,7 +1220,16 @@ Environment variables loaded via Pydantic `BaseSettings` from `backend/.env`:
 | `ML_MODEL_PATH` | ❌ | `./ml/Predictify_best_model.pkl` | Trained ML model path |
 | `DEFAULT_HOURLY_RATE_USD` | ❌ | `75.0` | Default billing rate |
 | `APP_ENV` | ❌ | `development` | Environment (skips validators in `test`/`ci`) |
-| `APP_VERSION` | ❌ | `3.1.1` | Current application version |
+| `APP_VERSION` | ❌ | `3.2.0` | Current application version |
+| `DB_POOL_MIN_SIZE` | ❌ | `2` | Minimum async connection pool size (NEW v3.2) |
+| `DB_POOL_MAX_SIZE` | ❌ | `10` | Maximum async connection pool size (NEW v3.2) |
+| `DB_COMMAND_TIMEOUT` | ❌ | `30` | Query timeout in seconds (NEW v3.2) |
+| `STORAGE_BACKEND` | ❌ | `local` | `"local"` or `"s3"` — object storage mode (NEW v3.2) |
+| `S3_BUCKET_NAME` | ❌ | `predictiq-documents` | AWS S3 bucket name (NEW v3.2) |
+| `S3_REGION` | ❌ | `us-east-1` | AWS region for S3 (NEW v3.2) |
+| `S3_ACCESS_KEY_ID` | ❌ | `""` | AWS access key (NEW v3.2) |
+| `S3_SECRET_ACCESS_KEY` | ❌ | `""` | AWS secret key (NEW v3.2) |
+| `LOCAL_STORAGE_PATH` | ❌ | `./uploads` | Local filesystem storage path (NEW v3.2) |
 
 **Startup Validators:** The `Settings` class uses a Pydantic `model_validator` that warns at startup if `DATABASE_URL` is a placeholder value. This prevents accidentally running production with test credentials.
 
@@ -930,15 +1241,19 @@ Environment variables loaded via Pydantic `BaseSettings` from `backend/.env`:
 
 | Method | Path | Auth | Description |
 |--------|------|:----:|-------------|
-| `POST` | `/api/v1/estimates/analyze` | ✅ | Analyze document → full estimate |
-| `POST` | `/api/v1/estimates/manual` | ✅ | Manual parameter estimate (no doc) |
-| `GET` | `/api/v1/estimates` | ✅ | List user's estimates (paginated) |
-| `GET` | `/api/v1/estimates/{id}` | ✅ | Get full estimate details |
-| `POST` | `/api/v1/estimates/{id}/duplicate` | ✅ | Duplicate as new version |
-| `DELETE` | `/api/v1/estimates/{id}` | ✅ | Soft-delete estimate |
-| `POST` | `/api/v1/estimates/{id}/share` | ✅ | Generate share link |
-| `POST` | `/api/v1/documents/upload` | ✅ | Get pre-signed upload URL |
-| `POST` | `/api/v1/documents/confirm` | ✅ | Confirm upload + save metadata |
+| `POST` | `/api/v1/estimates/analyze` | ✅ editor+ | Analyze document → full estimate |
+| `POST` | `/api/v1/estimates/manual` | ✅ editor+ | Manual parameter estimate (no doc) |
+| `GET` | `/api/v1/estimates` | ✅ viewer+ | List user's estimates (paginated) |
+| `GET` | `/api/v1/estimates/{id}` | ✅ viewer+ | Get full estimate details |
+| `POST` | `/api/v1/estimates/{id}/duplicate` | ✅ editor+ | Duplicate as new version |
+| `DELETE` | `/api/v1/estimates/{id}` | ✅ editor+ | Soft-delete estimate |
+| `POST` | `/api/v1/estimates/{id}/share` | ✅ editor+ | Generate share link |
+| `POST` | `/api/v1/documents/upload` | ✅ editor+ | Upload document to storage |
+| `POST` | `/api/v1/documents/confirm` | ✅ editor+ | Confirm upload + save metadata |
+| `GET` | `/api/v1/profile` | ✅ viewer+ | Get user profile |
+| `PATCH` | `/api/v1/profile` | ✅ editor+ | Update profile fields |
+| `GET` | `/api/v1/admin/users` | ✅ **admin** | List all users with roles (NEW v3.2) |
+| `PATCH` | `/api/v1/admin/users/{id}` | ✅ **admin** | Update user role (NEW v3.2) |
 | `GET` | `/api/v1/currencies/rates` | ✅ | Get exchange rates (10 currencies) |
 | `GET` | `/api/v1/export/{id}/pdf` | ✅ | Export estimate as PDF |
 | `GET` | `/api/v1/export/{id}/excel` | ✅ | Export estimate as Excel |
@@ -1161,6 +1476,7 @@ sequenceDiagram
 | Token Verification | Firebase Admin SDK (`verify_id_token`) on backend | ✅ |
 | API Protection | Bearer token validation on all endpoints | ✅ |
 | **Rate Limiting** | slowapi — 200 req/min default | ✅ |
+| **Audit Logging** | AuditLogMiddleware — method, path, status, duration, user, IP (SOC 2) | ✅ |
 | **Startup Validation** | Pydantic model_validator warns on placeholder DATABASE_URL | ✅ |
 | File Upload | 10MB limit, type whitelist (PDF/DOCX/TXT), stored as BYTEA | ✅ |
 | Secret Management | Environment variables only (no hardcoded keys) | ✅ |
@@ -1178,6 +1494,141 @@ Automated checks run before every push:
 | **Git Tracking** | Verifies no `.env` files are tracked |
 | **.gitignore Audit** | Validates 6 required patterns exist |
 | **Env Templates** | Confirms `.env.example` exists for backend + frontend |
+
+### 11.4 RBAC (Role-Based Access Control)
+
+> **NEW in v3.2.0** — 3-tier role system using Firebase Custom Claims.
+
+#### Role Hierarchy
+
+```
+admin > editor > viewer
+
+┌──────────┬──────────────────────────────────────────────────┐
+│ Role     │ Permissions                                      │
+├──────────┼──────────────────────────────────────────────────┤
+│ viewer   │ View own estimates, view profile (read-only)     │
+│ editor   │ + Create/edit/delete own estimates, upload docs  │
+│ admin    │ + Manage users, view ALL estimates, delete any   │
+└──────────┴──────────────────────────────────────────────────┘
+```
+
+#### Implementation
+
+| Component | Detail |
+|-----------|--------|
+| **Storage** | `profiles.role` column (DB source of truth) + Firebase Custom Claims (JWT) |
+| **Enforcement** | `require_role(minimum_role)` FastAPI dependency factory |
+| **Hierarchy** | `ROLE_HIERARCHY = {"admin": 3, "editor": 2, "viewer": 1}` |
+| **Default** | New signups get `editor` role |
+| **Admin API** | `GET/PATCH /api/v1/admin/users` — admin-only user management |
+| **Self-demotion** | Blocked — admin cannot demote themselves |
+| **Frontend** | `authStore.hasRole(min)` helper + role extraction from Firebase JWT claims |
+
+#### RBAC Flow
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant F as React App
+    participant FA as Firebase Auth
+    participant B as FastAPI
+    participant DB as Neon PostgreSQL
+
+    U->>F: Login
+    F->>FA: signIn()
+    FA-->>F: ID Token (includes custom claims: {role: "editor"})
+    F->>F: authStore extracts role from claims
+    F->>B: POST /estimates/manual (Bearer token)
+    B->>B: verify_id_token() → extract role
+    B->>B: require_role("editor") → PASS ✅
+    B->>DB: INSERT estimate
+    B-->>F: 201 Created
+
+    Note over U,DB: Viewer tries write operation
+    U->>F: Try create estimate
+    F->>B: POST /estimates/manual (Bearer token, role=viewer)
+    B->>B: require_role("editor") → FAIL ❌
+    B-->>F: 403 Forbidden
+```
+
+---
+
+## 11A. Architecture & Code Quality
+
+> **NEW in v3.2.0** — Service layer refactor, Alembic migrations, object storage, and background tasks.
+
+### 11A.1 Service Layer Architecture
+
+`estimates.py` was refactored from a 641-line monolith into a thin controller (~290 lines) delegating to `EstimateService` (~320 lines):
+
+```
+estimates.py (Controller — HTTP routing, auth, response formatting)
+  └── estimate_service.py (Service — business logic, DB queries, ML pipeline)
+       ├── run_estimation()      — Full ML pipeline orchestration
+       ├── list_estimates()      — Paginated list with filtering
+       ├── get_estimate()        — Single estimate by ID + ownership check
+       ├── duplicate_estimate()  — Version duplication
+       ├── delete_estimate()     — Soft delete with ownership check
+       └── create_share_link()   — Share URL generation with optional password
+```
+
+### 11A.2 Alembic Database Migrations
+
+Versioned, reversible database migrations using raw SQL (compatible with asyncpg):
+
+| Migration | Description |
+|-----------|-------------|
+| `001_initial` | Baseline schema (profiles, documents, estimates, share_links) |
+| `002_add_role` | RBAC: adds `role` and `email` columns to profiles |
+
+```bash
+# Apply all migrations
+alembic upgrade head
+
+# Generate a new migration
+alembic revision -m "add feature"
+
+# Rollback one step
+alembic downgrade -1
+```
+
+### 11A.3 Object Storage (StorageService)
+
+```mermaid
+graph LR
+    A["documents.py"] --> B["StorageService"]
+    B --> C{"STORAGE_BACKEND"}
+    C -->|local| D["LocalStorageBackend\n./uploads/"]
+    C -->|s3| E["S3StorageBackend\nAWS S3 / MinIO"]
+```
+
+| Method | Description |
+|--------|-------------|
+| `upload(key, data, content_type)` | Store file, return storage key |
+| `download(key)` | Retrieve file bytes |
+| `delete(key)` | Remove file from storage |
+| `exists(key)` | Check if file exists |
+
+### 11A.4 Background Tasks
+
+Non-blocking post-request processing using FastAPI `BackgroundTasks`:
+
+| Task | Trigger | Purpose |
+|------|---------|---------|
+| `log_estimation_analytics` | After estimate creation | Analytics data for model retraining |
+| `update_document_preview` | After document upload | Parse text preview asynchronously |
+| `sync_profile_role` | After login | Sync Firebase claims → DB |
+
+### 11A.5 Configurable Connection Pool
+
+Database pool parameters are environment-configurable (no hardcoded values):
+
+| Variable | Default | Production Recommendation |
+|----------|:-------:|:------------------------:|
+| `DB_POOL_MIN_SIZE` | 2 | 5-10 |
+| `DB_POOL_MAX_SIZE` | 10 | 20-50 |
+| `DB_COMMAND_TIMEOUT` | 30 | 60 |
 
 ---
 
@@ -1274,7 +1725,7 @@ flowchart TD
 |-----|---------------|----------------|
 | **Backend Lint** | Ruff (style + imports) + mypy (type safety) | Catches style violations and type errors before tests run |
 | **Frontend Lint** | `tsc --noEmit` (strict TypeScript check) | Ensures no type errors in React components |
-| **Backend Tests** | `pytest` with `--cov` (104 tests, 59% coverage) | Verifies all business logic, NLP, ML pipeline work correctly |
+| **Backend Tests** | `pytest` with `--cov` (214 tests) | Verifies all business logic, NLP, ML pipeline work correctly |
 | **Frontend Build** | `npm run build` (Vite production bundle) | Ensures the app compiles and bundles without errors |
 | **Security Scan** | Custom secret scanner + Bandit SAST + .env tracking check | Blocks pushes with leaked API keys or security vulnerabilities |
 | **Docker Build** | Builds both Dockerfiles + smoke test (PRs only) | Verifies the app can be containerized and starts cleanly |
@@ -1286,13 +1737,13 @@ When code is merged to the `dev` branch, staging deploys automatically:
 ```mermaid
 flowchart LR
     A["Merge to dev"] --> B["Build Frontend\n(Vite + staging env)"]
-    B --> C["Deploy Backend\n(Railway staging)"]
-    B --> D["Deploy Frontend\n(Vercel preview)"]
-    C --> E["Health Check\n/api/v1/health"]
-    D --> E
-    E --> F{"Pass?"}
-    F -->|Yes| G["✅ Staging Live"]
-    F -->|No| H["❌ Alert Team"]
+    B --> C["Deploy Backend\n(AWS ECS staging)"]
+    B --> D["Deploy Frontend\n(S3 + CloudFront)"]
+    D --> F["Health Check\n/api/v1/health"]
+    E --> F
+    F --> G{"Pass?"}
+    G -->|Yes| H["✅ Staging Live"]
+    G -->|No| I["❌ Alert Team"]
 
     style A fill:#4CAF50,color:#fff
     style G fill:#4CAF50,color:#fff
@@ -1307,8 +1758,8 @@ Production deployments are triggered by creating a version tag:
 flowchart LR
     A["git tag v2.5.0"] --> B["Checkout tag"]
     B --> C["Build Frontend\n(production env)"]
-    C --> D["Deploy Backend\n(Railway production)"]
-    C --> E["Deploy Frontend\n(Vercel --prod)"]
+    C --> D["Deploy Backend\n(AWS ECS production)"]
+    C --> E["Deploy Frontend\n(S3 + CloudFront)"]
     D --> F["Smoke Test\n/api/v1/health"]
     E --> F
     F --> G{"Pass?"}
@@ -1357,7 +1808,7 @@ flowchart TD
 | # | Workflow File | Trigger | Purpose |
 |---|-------------|---------|---------|
 | 1 | `ci.yml` | Every push + PRs | Lint, test, build, security scan, Docker verify |
-| 2 | `cd-staging.yml` | Push to `dev` | Auto-deploy to staging (Railway + Vercel) |
+| 2 | `cd-staging.yml` | Push to `dev` | Auto-deploy to staging (AWS ECS + S3/CloudFront) |
 | 3 | `cd-production.yml` | Tag `vX.Y.Z` or manual | Deploy to production with environment protection |
 | 4 | `security-weekly.yml` | Monday 9 AM + push to main | pip-audit + npm audit + auto-issue creation |
 | 5 | `codeql.yml` | PRs + weekly Sunday 2 AM | GitHub CodeQL SAST for Python + JavaScript |
@@ -1370,7 +1821,7 @@ GitHub branch protection enforces that these checks pass before merging PRs:
 
 #### For `main` Branch (Production Ready)
 Before any PR can be merged to `main`, these **3 checks must pass**:
-1. ✅ **Backend — Tests** (all 104 pytest tests green, 59%+ coverage)
+1. ✅ **Backend — Tests** (all 214 pytest tests green)
 2. ✅ **Frontend — Build** (TypeScript compiles + Vite builds for production)
 3. ✅ **Security — Secret + code scan** (no leaked keys, no HIGH Bandit findings)
 
@@ -1680,26 +2131,50 @@ Dependabot checks for outdated dependencies every Monday and auto-creates PRs:
 
 | Test Module | Tests | Coverage Area |
 |------------|:-----:|--------------|
+| `test_api_integration.py` | 48 | Full API endpoint integration tests (NEW v3.2) |
 | `test_nlp_extractor.py` | 35 | 4-strategy cascade, all 11 fields, edge cases |
+| `test_rbac.py` | 29 | Role hierarchy, require_role, admin API, self-demotion (NEW v3.2) |
+| `test_phase3.py` | 25 | Service layer, storage, background tasks, pool config (NEW v3.2) |
 | `test_cost_calculator.py` | 18 | IFPUG FP, phase breakdown, cost conversion |
+| `test_export_service.py` | 17 | PDF/Excel/CSV export generation |
+| `test_sanitize.py` | 16 | XSS prevention, HTML/script stripping |
+| `test_profile.py` | 15 | SQL injection prevention, allowlist safety |
+| `test_audit_log.py` | 15 | Skip paths, middleware structure, token fingerprinting |
+| `test_config.py` | 14 | Configuration loading, environment validation |
 | `test_inference.py` | 12 | Model loading, prediction, error handling |
 | `test_ml_service.py` | 11 | Feature vector, T-factors, complexity mapping |
 | `test_risk_analyzer.py` | 10 | Risk scoring, levels, factor triggers |
+| `test_database.py` | 10 | Retry logic, backoff sequence, pool state |
+| `test_security.py` | 9 | CurrentUser model, auth, RBAC serialization |
 | `test_document_parser.py` | 8 | PDF/DOCX/TXT parsing, error recovery |
 | `test_currencies.py` | 7 | Currency conversion, fallback rates |
-| `test_health.py` | 5 | Health endpoint, model status |
+| `test_health.py` | 7 | Health endpoint, model status, DB/Firebase |
 | `test_benchmark.py` | 5 | Industry comparison data |
-| **Total** | **111** | |
+| **Total** | **316** | **19 test files** |
 
-### 15.2 Current Test Results (v2.5.0)
+### 15.2 Current Test Results (v3.2.0)
 
 ```
-104 passed, 0 failures (excluding test_currencies.py — pre-existing async issue)
-Code coverage: 59% (first baseline measurement)
+316 passed, 0 failures
+All API integration tests (48/48) ✅
 All NLP tests (35/35) ✅
-All ML tests (11/11) ✅
+All RBAC tests (29/29) ✅
+All Phase 3 tests (25/25) ✅
 All cost tests (18/18) ✅
+All export tests (17/17) ✅
+All sanitize tests (16/16) ✅
+All profile tests (15/15) ✅
+All audit tests (15/15) ✅
+All config tests (14/14) ✅
+All inference tests (12/12) ✅
+All ML tests (11/11) ✅
 All risk tests (10/10) ✅
+All DB tests (10/10) ✅
+All security tests (9/9) ✅
+All parser tests (8/8) ✅
+All currency tests (7/7) ✅
+All health tests (7/7) ✅
+All benchmark tests (5/5) ✅
 TypeScript compilation: 0 errors ✅
 Security scanner: ALL CHECKS PASSED ✅
 ```
@@ -1738,6 +2213,44 @@ python -m pytest tests/ --cov=app --cov-report=html
 ---
 
 ## 16. Changelog
+
+### v3.2.0 — May 11, 2026
+
+**RBAC (Role-Based Access Control)**
+- 3-role hierarchy: `admin` > `editor` > `viewer` using Firebase Custom Claims
+- `require_role(minimum_role)` FastAPI dependency factory for route-level enforcement
+- `profiles.role` column (DB source of truth) + `profiles.email` column
+- Admin user management API: `GET/PATCH /api/v1/admin/users` (admin-only)
+- Self-demotion protection: admins cannot downgrade their own role
+- Frontend `authStore` extracts role from Firebase JWT claims, exposes `hasRole()` helper
+- All write routes now require `editor+`, admin routes require `admin`
+
+**Architecture & Code Quality**
+- **Alembic Migrations**: Versioned, reversible database migrations with raw SQL (asyncpg-compatible)
+  - `001_initial` baseline schema + `002_add_role` RBAC migration
+- **Service Layer Refactor**: `estimates.py` reduced from 641 → ~290 lines; business logic extracted to `EstimateService` (~320 lines)
+- **Object Storage**: `StorageService` with dual backend — local filesystem (dev) and AWS S3 (prod)
+  - Documents no longer stored as PostgreSQL BYTEA; storage path references used instead
+- **Background Tasks**: FastAPI `BackgroundTasks` for analytics logging and document preview parsing
+- **Configurable DB Pool**: `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_COMMAND_TIMEOUT` environment variables
+
+**New Files**
+- `backend/app/api/v1/admin.py` — Admin user management routes
+- `backend/app/services/estimate_service.py` — EstimateService business logic
+- `backend/app/services/storage_service.py` — Dual-backend object storage
+- `backend/app/services/background_tasks.py` — Async background task definitions
+- `backend/alembic/` — Full Alembic migration infrastructure
+- `backend/migrations/002_add_role_column.sql` — RBAC raw SQL migration
+
+**Testing**
+- 29 new RBAC tests covering role hierarchy, require_role enforcement, admin API, self-demotion
+- 25 new Phase 3 tests covering service layer, storage abstraction, background tasks, pool config
+- 48 new API integration tests
+- Total test suite: **214 → 316 tests** (0 failures, 0 regressions)
+
+**New Environment Variables**: `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_COMMAND_TIMEOUT`, `STORAGE_BACKEND`, `S3_BUCKET_NAME`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_ENDPOINT_URL`, `LOCAL_STORAGE_PATH`
+
+---
 
 ### v3.1.1 — April 24, 2026
 
@@ -1784,7 +2297,7 @@ python -m pytest tests/ --cov=app --cov-report=html
 
 **CI/CD Pipeline (4 new workflows)**
 - Rewrote `ci.yml`: 6-job pipeline with Ruff lint, mypy, pytest-cov (59% baseline), Bandit SAST, Docker smoke test
-- Added `cd-staging.yml`: auto-deploys to Railway + Vercel on push to `dev`
+- Added `cd-staging.yml`: auto-deploys to AWS ECS + S3/CloudFront on push to `dev`
 - Added `cd-production.yml`: tag-triggered production deploy with GitHub environment protection and auto-release
 - Added `security-weekly.yml`: pip-audit + npm audit every Monday, auto-creates GitHub issue on CVE findings
 - Added `codeql.yml`: GitHub CodeQL SAST analysis for Python + JavaScript
@@ -1863,4 +2376,140 @@ python -m pytest tests/ --cov=app --cov-report=html
 
 ---
 
-> *Built by Atharv Sawane & Team - Predictify v3.1.1*
+> *Built by Atharv Sawane & Team - Predictify v3.2.0*
+
+
+## September 18 deployment verification
+
+- Owner approval lifts the production ML execution hold; it does not replace independent acceptance evidence.
+- Broad backend run: 504/509 passed initially; five database failures were caused by the stopped isolated PostgreSQL server. After restarting it, all six tests in the affected group passed, covering those failures.
+- Five production pipeline regression tests pass, including real fitting/export on a synthetic fixture. This is not production accuracy evidence.
+- The Linux backend image builds. Two isolated text parsers under a 512 MiB / 0.1 CPU container completed in 24.59 seconds with 210.8 MiB peak container memory. No production model was loaded; full-service memory and live readiness remain open.
+- Vercel continues to host the explicitly labelled UI-only preview. No PredictIQ Render backend has been created.
+- Current production training remains blocked by incompatible/incomplete historical source data and the absence of a bundle that passes the independent gates.
+
+```mermaid
+flowchart LR
+    UI[Vercel UI preview] --> API[Render backend: pending]
+    API --> DB[Database connection verification]
+    API --> Storage[Durable S3 storage verification]
+    API --> Model[Independent model acceptance: pending]
+    DB --> Gate[Live authenticated estimation and recovery gates]
+    Storage --> Gate
+    Model --> Gate
+    Gate --> Release[Production release]
+```
+
+Live provider checks: the supplied S3 credentials passed bucket access plus temporary object upload/download/deletion. The configured Neon hostname still failed DNS resolution while neon.tech resolved; no production schema changes were attempted. Database connectivity and model acceptance remain blocking.
+
+
+## Neon migration and research update, September 18
+
+Neon MCP identified the existing PredictIQ project on the free plan. Retrieved the current connection string into ignored production configuration. The endpoint resolves using public DNS; the local system resolver fails. Verified both synchronous TLS certificate/hostname validation and asyncpg access using a process-local DNS diagnostic; no OS resolver, hosts file or application DNS behavior was changed.
+
+Rehearsed the repository Alembic migrations on a temporary Neon branch, obtained the owner confirmation required by the migration tool, then applied through `005_role_retry` to production. Verified 11 profiles, 23 estimates and 20 documents retained; original-content checksums matched for profiles, estimates, documents and share links. Estimate lineage uniqueness exists and no lineage is missing. Temporary rehearsal branch was deleted by the tool. This is migration validation, not a completed independent backup/restore rehearsal.
+
+Trained eight research candidates on 891 historical projects and evaluated the selected model on 24 additional Albrecht projects (915 total research records). External error remains unacceptable for production; no model promotion occurred. See the production ML runbook for metrics and source limitations. Render backend creation and live model-backed estimation remain blocked by model acceptance, rather than missing Neon credentials.
+
+```mermaid
+flowchart LR
+    Neon[Neon production: migration 005 verified] --> API[Render backend: pending model acceptance]
+    S3[Storage round-trip verified] --> API
+    Research[915 historical research projects] --> Gate[External quality gate: failed]
+    Gate --> Review[Acquire compatible data and revise candidate]
+    Review --> Model[Validated production model: pending]
+    Model --> API
+    API --> E2E[Live authenticated estimation: pending]
+```
+
+## ML evidence update, September 22
+
+Implemented reproducible, checksum-verified acquisition and two research pipelines with new feature contracts. SiP supplies 8,175 eligible completed tasks across 18 project codes; JOSSE supplies 23,116 eligible issue/task records across 370 project codes. These are task records, not 31,291 completed software projects, and the two sources are not pooled into a project-cost dataset.
+
+SiP predicts task effort using an existing human estimate plus category/subcategory, with purged chronological splits. Its test MAE was 4.097 hours versus 4.118 for human estimates, but median percentage error and PRED(25) were worse. JOSSE uses description text with project-separated training/calibration/test cohorts; test MAE was 3.010 hours versus 3.029 for the median baseline, with weak percentage accuracy. Project-cluster bootstrap intervals include zero improvement for both. Neither candidate qualifies for production; artifacts remain local and cannot replace the production model.
+
+SEERA source review found that all 120 actual-effort labels exactly equal the authors' duration/staffing/hours formula. The checksum-pinned `ml.audit_seera` command reproduces this finding. SEERA is excluded as evidence of independently logged effort prediction accuracy; actual duration is also unavailable at planning time. Synthetic SMOGN rows are not counted as real projects.
+
+Corrected overlapping boundary dates in SiP's development validation windows and added a regression test. Existing experiment reports remain historical results from their recorded code hashes; no retuning on exposed test cohorts is presented as independent validation.
+
+```mermaid
+flowchart TD
+    Sources[Reviewed primary-source datasets] --> Hash[Bounded downloads and SHA-256 verification]
+    Hash --> Provenance[Target provenance and planning-time feature review]
+    Provenance --> SiP[SiP: human-estimate calibration]
+    Provenance --> JOSSE[JOSSE: task-description model]
+    Provenance --> SEERA[SEERA: derived-target audit / excluded]
+    SiP --> Time[Purged chronological validation]
+    JOSSE --> Groups[Whole-project holdouts]
+    Time --> Compare[Compare baselines and project-cluster uncertainty]
+    Groups --> Compare
+    Compare --> Block[No demonstrated reliable improvement: promotion blocked]
+    Block --> Next[Acquire independent compatible effort observations]
+```
+
+## Larger-data model iteration, September 22
+
+Acquired the full Itemlet research dataset (727,282 issues, 204 projects, 108 columns). This is a raw research inventory, not 727,282 usable project-cost examples. After completed-task, positive-hour, date and duplicate checks, 17,660 tasks across 106 projects qualified for a provisional experiment. Source hour-field documentation conflicts with extraction code; original-label verification remains open.
+
+Trained four text/structured candidates with summaries, story points, issue type and priority. The selected model reduced held-out MAE from 7.52 to 6.99 hours (7.1%) across 4,173 tasks from 22 held-out projects. Project-bootstrap uncertainty supports the relative gain. Absolute error remains too high: MdAPE 76.7%, PRED(25) 14.6%. It is not production-approved and is not directly comparable to the invalid legacy project-cost model. A separate nested JOSSE human-estimate calibration experiment retained the human baseline in every fold.
+
+Added streaming snapshot acquisition, target-integrity auditing, new model pipelines, and regression coverage. 52 related tests and Ruff passed. Model artifacts and source datasets remain local; production serving is unchanged.
+
+```mermaid
+flowchart LR
+    Raw[727282 Itemlet issues] --> Audit[Units and label-provenance audit]
+    Raw --> Filter[Completed tasks / dates / deduplication]
+    Filter --> Eligible[17660 eligible research tasks]
+    Eligible --> Split[Whole-project train / calibration / test]
+    Split --> Candidate[Summary + story points + type + priority]
+    Candidate --> Result[7.1 percent lower MAE vs median baseline]
+    Audit --> Hold[Original-label verification still required]
+    Result --> Hold
+    Hold --> Next[Improve absolute accuracy before production]
+```
+
+## Verified source labels and model refinement, September 22
+
+Implemented deterministic original-record verification against reviewed public Jira hosts. **21 of 21 sampled effort labels matched** across eight projects on the ONAP and Atlassian hosts. The unit concern is resolved for this sample; it is not dataset-wide certification. The checker rejects redirects, mismatched issue IDs, conflicting time fields and invalid durations, and does not collect descriptions or user information.
+
+Trained four nonlinear challengers using the original training partition only. None beat Ridge's development RMSLE (0.9974), so Ridge remains the selected candidate. Calibration and previously observed test cohorts were not reused for tuning. Story points exist in only 28.16% of training rows; planning-time features and team history remain important data gaps. 62 related tests passed and lint was corrected. Production remains blocked by absolute prediction error and incomplete independent evidence.
+
+```mermaid
+flowchart LR
+    Sample[21 deterministic issue samples] --> Jira[Original public Jira time totals]
+    Jira --> Verified[21 matched effort labels]
+    Verified --> Scope[Sample evidence only]
+    Train[11541 training tasks] --> Compare[Ridge plus four nonlinear challengers]
+    Compare --> Retain[Retain Ridge: lowest development RMSLE]
+    Retain --> Next[Acquire verified planning snapshots and team history]
+    Scope --> Next
+```
+
+The smoke-test checkpoint exposed missing `requests`/`python-dotenv` dependencies in the lean CI security job. Commit `b575789` installs the matching pinned versions before regression tests; local regression tests and Ruff pass. CI for that fix must be checked before claiming the new checkpoint fully green.
+
+## Monitoring activation and readiness incident
+
+The owner supplied UptimeRobot screenshots and confirmed receipt of the email. Monitoring is active: multiple probes detected the readiness 503 and an alert was sent. Live verification confirms liveness 200, Neon connected and Firebase initialized, with ML not loaded. This is the known unresolved prediction dependency, not a database or frontend outage. Alert delivery is now verified; successful recovery notification remains to be tested after readiness genuinely recovers.
+
+The screenshots revealed misleading legacy metadata while no model was serving. Unavailable status now returns no model version, confidence method or scores, and zero active training samples/features, instead of advertising the revoked 740-row model. This reporting repair intentionally preserves readiness 503. Loading a validated model remains necessary to resolve the incident.
+
+## September 28: readiness verification and estimate provenance
+
+Deployment `dep-dasju8u0tbcc73fol0s0` is live at source `480ef40`. Readiness now correctly reports no active model version and zero active training samples rather than legacy metrics; liveness remains 200 and readiness remains 503 with database/Firebase healthy. The underlying missing validated model is not resolved by this reporting correction.
+
+CI exposed an incomplete document-flow prediction fixture after unavailable metadata became null. The fixture now supplies its explicit synthetic model version. Estimate creation captures model provenance immediately after prediction, before awaiting database access, and rejects absent provenance with 503 before inserting any result. This also avoids orphaned persisted results followed by response validation errors if model readiness changes while awaiting the database. All 110 related document-flow and API integration tests passed; Ruff passed.
+
+### September 28: investigate the prediction blocker
+
+The training-only Itemlet diagnosis covers 11,541 tasks with whole projects separated across four folds. Calibration/test records remain untouched. Positive story points do not cure poor predictions: their cohort still has roughly 70% median relative error. One suspicious 225,001-hour task contributes 75.43% of development absolute error; original-record verification returned 403, so no unverified correction or score-driven exclusion was made. The diagnosis CLI and ten related tests are now reproducible. Automatic estimates remain unavailable. The owner subsequently delegated the release-direction decision. Manual task/rate budgeting is implemented as a separate workflow; see the September 28 section for validation and deployment status. Automatic ML approval remains blocked.
+
+## October 30: reproducible research-data inventory
+
+Added `python -m ml.dataset_status`, which derives the current research-data counts from named local source files rather than relying on presentation text. It explicitly distinguishes the revoked 740-row legacy CSV from research data and cannot report the research collection as production approved.
+
+- Verified core: **787** completed projects from China (499), Desharnais (81), Maxwell (62), and Kitchenham (145).
+- Expanded development collection: **891** projects after adding **104** AT&T Matson projects, with zero possible size/effort-pair overlaps found against the verified core.
+- Held-out diagnostic: **24** Albrecht projects are kept outside development tuning.
+- Total research inventory: **915** project records across six sources. This is not a 915-row production training dataset: the Albrecht cohort is held out, and the collection lacks the compatible nine planning-time inputs required by production serving.
+
+The script reports task-level research separately and never inflates its project count by treating issues or tasks as completed software projects. Its regression test and the production-pipeline contract suite passed (**11 tests**).

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, Navigate } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
 import { useAuthStore } from '@/store/authStore';
 import { useToast } from '@/App';
 import Navbar from '@/components/shared/Navbar';
@@ -12,7 +12,6 @@ type AuthMode = 'login' | 'register' | 'forgot';
 export default function AuthPage() {
   const { session, signIn, signUp, signInWithOAuth, loading, resetPassword } = useAuthStore();
   const { addToast } = useToast();
-  const navigate = useNavigate();
 
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
@@ -20,6 +19,7 @@ export default function AuthPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [oauthError, setOAuthError] = useState('');
 
   if (session) {
     return <Navigate to="/dashboard" replace />;
@@ -35,7 +35,7 @@ export default function AuthPage() {
         await resetPassword(email);
         addToast('success', 'Password reset email sent!');
         setMode('login');
-      } catch (err) {
+      } catch {
         addToast('error', 'Failed to send reset email');
       }
       return;
@@ -55,11 +55,9 @@ export default function AuthPage() {
       if (mode === 'login') {
         await signIn(email, password);
         addToast('success', 'Welcome back!');
-        navigate('/dashboard');
       } else if (mode === 'register') {
         await signUp(email, password, fullName);
         addToast('success', 'Account created! Check your email for verification.');
-        navigate('/dashboard');
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Authentication failed';
@@ -68,11 +66,12 @@ export default function AuthPage() {
   };
 
   const handleOAuth = async (provider: 'google' | 'github') => {
+    setOAuthError('');
     try {
       await signInWithOAuth(provider);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : `${provider} auth failed`;
-      addToast('error', message);
+      setOAuthError(message);
     }
   };
 
@@ -85,7 +84,7 @@ export default function AuthPage() {
     }}>
 
       {/* SEO */}
-      <SEOHead title="Sign In" description="Sign in or create an account to start estimating your software project costs with Predictify." />
+      <SEOHead title="Sign In" description="Sign in or create an account to start estimating your software project costs with PredictIQ." />
 
       {/* Navigation Bar */}
       <Navbar />
@@ -111,7 +110,7 @@ export default function AuthPage() {
           <div style={{ textAlign: 'center', marginBottom: 32 }}>
             <img
               src={logoImg}
-              alt="Predictify Logo"
+              alt="PredictIQ Logo"
               width={56}
               height={56}
               loading="eager"
@@ -141,6 +140,8 @@ export default function AuthPage() {
           {mode !== 'forgot' && (
             <div style={{ display: 'flex', gap: 10, marginBottom: 20 }}>
               <button
+                type="button"
+                disabled={loading}
                 onClick={() => handleOAuth('google')}
                 style={{
                   flex: 1,
@@ -166,6 +167,8 @@ export default function AuthPage() {
               </button>
 
               <button
+                type="button"
+                disabled={loading}
                 onClick={() => handleOAuth('github')}
                 style={{
                   flex: 1,
@@ -186,12 +189,18 @@ export default function AuthPage() {
             </div>
           )}
 
+          {oauthError && (
+            <p role="alert" style={{ color: 'var(--text-primary)', fontSize: '0.875rem', lineHeight: 1.6, marginBottom: 20 }}>
+              {oauthError}
+            </p>
+          )}
+
           {/* Form */}
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
 
             {mode === 'register' && (
               <div>
-                <label className="label">Full Name</label>
+                <label className="label" htmlFor="auth-full-name">Full Name</label>
                 <div style={{ position: 'relative' }}>
                   <User size={16} style={{
                     position: 'absolute',
@@ -203,6 +212,8 @@ export default function AuthPage() {
 
                   <input
                     type="text"
+                    id="auth-full-name"
+                    autoComplete="name"
                     className="input-field"
                     style={{ paddingLeft: 36 }}
                     placeholder="John Smith"
@@ -215,7 +226,7 @@ export default function AuthPage() {
             )}
 
             <div>
-              <label className="label">Email</label>
+              <label className="label" htmlFor="auth-email">Email</label>
               <div style={{ position: 'relative' }}>
                 <Mail size={16} style={{
                   position: 'absolute',
@@ -227,6 +238,8 @@ export default function AuthPage() {
 
                 <input
                   type="email"
+                  id="auth-email"
+                  autoComplete="email"
                   className="input-field"
                   style={{ paddingLeft: 36 }}
                   placeholder="you@company.com"
@@ -239,7 +252,7 @@ export default function AuthPage() {
 
             {mode !== 'forgot' && (
               <div>
-                <label className="label">Password</label>
+                <label className="label" htmlFor="auth-password">Password</label>
                 <div style={{ position: 'relative' }}>
                   <Lock size={16} style={{
                     position: 'absolute',
@@ -251,6 +264,8 @@ export default function AuthPage() {
 
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    id="auth-password"
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                     className="input-field"
                     style={{ paddingLeft: 36, paddingRight: 40 }}
                     placeholder={mode === 'register'
@@ -264,10 +279,17 @@ export default function AuthPage() {
 
                   <button
                     type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-controls="auth-password"
+                    aria-pressed={showPassword}
                     onClick={() => setShowPassword(!showPassword)}
                     style={{
                       position: 'absolute',
-                      right: 12,
+                      right: 0,
+                      width: 44,
+                      height: 44,
+                      display: 'grid',
+                      placeItems: 'center',
                       top: '50%',
                       transform: 'translateY(-50%)',
                       background: 'none',
@@ -284,7 +306,7 @@ export default function AuthPage() {
 
             {mode === 'register' && (
               <div>
-                <label className="label">Confirm Password</label>
+                <label className="label" htmlFor="auth-confirm-password">Confirm Password</label>
                 <div style={{ position: 'relative' }}>
                   <Lock size={16} style={{
                     position: 'absolute',
@@ -296,6 +318,8 @@ export default function AuthPage() {
 
                   <input
                     type="password"
+                    id="auth-confirm-password"
+                    autoComplete="new-password"
                     className="input-field"
                     style={{ paddingLeft: 36 }}
                     placeholder="Re-enter password"
@@ -310,6 +334,7 @@ export default function AuthPage() {
             {/* Sign In / Register Button — color removed */}
             <button
               type="submit"
+              disabled={loading}
               style={{
                 width: '100%',
                 padding: '12px 0',
@@ -349,7 +374,7 @@ export default function AuthPage() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: 'black',
+                    color: 'var(--text-primary)',
                     cursor: 'pointer',
                     fontWeight: 600
                   }}
@@ -364,7 +389,7 @@ export default function AuthPage() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: 'red',
+                    color: 'var(--text-primary)',
                     cursor: 'pointer',
                     marginTop: 8,
                     fontSize: '0.85rem',
@@ -382,7 +407,7 @@ export default function AuthPage() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: 'black',
+                    color: 'var(--text-primary)',
                     cursor: 'pointer',
                     fontWeight: 600
                   }}

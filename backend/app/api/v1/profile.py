@@ -2,13 +2,12 @@
 Predictify API — Profile Endpoints
 User profile management (backed by Neon PostgreSQL).
 """
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import Optional
 import structlog
+from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.security import get_current_user, CurrentUser
 from app.core.database import get_db
+from app.core.security import CurrentUser, get_current_user, require_role
+from app.models.user import UserProfileUpdate as ProfileUpdate
 
 router = APIRouter()
 logger = structlog.get_logger()
@@ -20,15 +19,6 @@ ALLOWED_PROFILE_COLUMNS = frozenset({
     "full_name", "avatar_url", "hourly_rate_usd",
     "currency", "theme", "timezone",
 })
-
-
-class ProfileUpdate(BaseModel):
-    full_name: Optional[str] = None
-    avatar_url: Optional[str] = None
-    hourly_rate_usd: Optional[float] = None
-    currency: Optional[str] = None
-    theme: Optional[str] = None
-    timezone: Optional[str] = None
 
 
 def _build_update_query(updates: dict) -> tuple[str, list]:
@@ -71,14 +61,14 @@ async def get_profile(user: CurrentUser = Depends(get_current_user)):
 @router.post("/profile")
 async def create_or_update_profile(
     data: ProfileUpdate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_role("editor")),
 ):
     """Create or update the current user's profile (upsert)."""
     pool = await get_db()
 
     # Check if profile exists
     existing = await pool.fetchrow(
-        "SELECT id FROM profiles WHERE id = $1", user.id
+        "SELECT * FROM profiles WHERE id = $1", user.id
     )
 
     if existing:
@@ -94,15 +84,19 @@ async def create_or_update_profile(
         row = await pool.fetchrow(
             """INSERT INTO profiles (id, full_name, avatar_url, hourly_rate_usd, currency, theme, timezone)
                VALUES ($1, $2, $3, $4, $5, $6, $7)
+               ON CONFLICT (id) DO NOTHING
                RETURNING *""",
             user.id,
             data.full_name or "",
             data.avatar_url or "",
-            data.hourly_rate_usd or 75.0,
+            data.hourly_rate_usd or 50.0,
             data.currency or "USD",
             data.theme or "system",
             data.timezone or "UTC",
         )
+        if row is None:
+            # Another sign-in callback created the profile first. Preserve it.
+            row = await pool.fetchrow("SELECT * FROM profiles WHERE id = $1", user.id)
 
     logger.info("profile_upserted", user_id=user.id)
     return dict(row)
@@ -111,7 +105,7 @@ async def create_or_update_profile(
 @router.patch("/profile")
 async def patch_profile(
     data: ProfileUpdate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_role("editor")),
 ):
     """Partially update the current user's profile."""
     pool = await get_db()
