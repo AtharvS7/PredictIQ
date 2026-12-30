@@ -190,7 +190,7 @@ class TestProfileEndpoints:
             "id": "test-user-123",
             "full_name": "Test User",
             "avatar_url": "",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "currency": "USD",
             "theme": "dark",
             "timezone": "UTC",
@@ -205,7 +205,7 @@ class TestProfileEndpoints:
             "id": "test-user-123",
             "full_name": "Test User",
             "avatar_url": "",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "currency": "USD",
             "theme": "dark",
             "timezone": "UTC",
@@ -213,7 +213,7 @@ class TestProfileEndpoints:
         })
         resp = client.post("/api/v1/profile", json={
             "full_name": "Test User",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "currency": "USD",
         })
         assert resp.status_code == 200
@@ -313,7 +313,7 @@ class TestEstimateEndpoints:
             "duration_months": 6,
             "complexity": "Medium",
             "methodology": "Agile",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "tech_stack": ["React", "FastAPI"],
         })
         assert resp.status_code == 200
@@ -355,7 +355,7 @@ class TestEstimateEndpoints:
         assert resp.status_code == 422
 
     def test_manual_estimate_hourly_rate_bounds(self, client):
-        """POST /estimates/manual with hourly_rate < 10 returns 422."""
+        """POST /estimates/manual with hourly_rate <= 0 returns 422."""
         resp = client.post("/api/v1/estimates/manual", json={
             "project_name": "Test",
             "hourly_rate_usd": 1.0,
@@ -372,7 +372,7 @@ class TestEstimateEndpoints:
             "duration_months": 6,
             "complexity": "Medium",
             "methodology": "Agile",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "tech_stack": [],
         })
         assert resp.status_code == 200
@@ -521,7 +521,7 @@ class TestValidationEdgeCases:
             "duration_months": 6,
             "complexity": "Medium",
             "methodology": "Agile",
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "tech_stack": [],
             "nonexistent_field": "should be ignored",
         })

@@ -67,7 +67,7 @@ export default function DashboardPage() {
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-primary)' }}>
-      <SEOHead title="Dashboard" description="View your project estimates, track confidence scores, and manage your Predictify workspace." />
+      <SEOHead title="Dashboard" description="View your project estimates, track confidence scores, and manage your PredictIQ workspace." />
       <Navbar />
 
       <div style={{ display: 'flex' }}>

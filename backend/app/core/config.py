@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     ML_PIPELINE_MANIFEST_SHA256: str = ""
 
     # Application
-    DEFAULT_HOURLY_RATE_USD: float = 75.0
+    DEFAULT_HOURLY_RATE_USD: float = 25.0
     APP_ENV: str = "development"
     APP_VERSION: str = "3.1.0"
 

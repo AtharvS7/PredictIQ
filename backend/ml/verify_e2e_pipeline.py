@@ -34,7 +34,7 @@ from app.services.cost_calculator import (
 from app.services.risk_analyzer import analyze_risk
 
 
-def run_pipeline(name: str, text: str, hourly_rate: float = 75.0):
+def run_pipeline(name: str, text: str, hourly_rate: float = 50.0):
     """Run text through NLP extractor, ML prediction, and estimation math."""
     # Step 1: NLP extraction
     extracted = nlp_extractor.extract(text)
@@ -50,7 +50,7 @@ def run_pipeline(name: str, text: str, hourly_rate: float = 75.0):
     complexity = str(get_val("complexity", "Medium"))
     tech_stack = list(get_val("tech_stack", ["Python", "FastAPI"]))
     integration_count = int(get_val("integration_count", 2))
-    duration_months = float(get_val("duration_months", 6.0))
+    duration_months = float(get_val("duration_months", 3.0))
     team_size = int(get_val("team_size", 4))
     volatility_score = int(get_val("volatility_score", 3))
 

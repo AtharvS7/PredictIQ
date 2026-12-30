@@ -30,7 +30,7 @@ test('Firebase sign-in yields a verified API identity and enforces roles', async
   expect(result).toEqual({ status: 200, identity: { id: localId, role: 'editor' }, admin: 403 });
   await page.getByRole('link', { name: 'Budget Planner', exact: true }).click();
   for (const [label, value] of [['Project name', 'Verified task budget'], ['Task name', 'Build'],
-    ['Low hours', '10'], ['Likely hours', '20'], ['High hours', '30'], ['Rate (USD/hour)', '75'], ['Contingency (%)', '10']]) {
+    ['Low hours', '10'], ['Likely hours', '20'], ['High hours', '30'], ['Rate (USD/hour)', '50'], ['Contingency (%)', '10']]) {
     await page.getByLabel(label, { exact: true }).fill(value);
   }
   await page.getByRole('button', { name: 'Calculate and save budget' }).click();

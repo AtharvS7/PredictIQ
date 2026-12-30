@@ -20,7 +20,7 @@ class EstimateOverrides(BaseModel):
     duration_months: Optional[float] = Field(None, ge=1, le=60)
     complexity: Optional[Literal["Low", "Medium", "High", "Very High"]] = None
     methodology: Optional[Literal["Agile", "Waterfall", "Hybrid"]] = None
-    hourly_rate_usd: Optional[float] = Field(None, ge=10, le=500)
+    hourly_rate_usd: Optional[float] = Field(None, gt=0, le=500)
     tech_stack: Optional[TechStack] = None
     project_name: Optional[ProjectName] = None
     integration_count: Optional[int] = Field(None, ge=0, le=15)
@@ -39,10 +39,10 @@ class ManualEstimateRequest(BaseModel):
     project_name: ProjectName
     project_type: ProjectType = "Web App"
     team_size: int = Field(5, ge=1, le=100)
-    duration_months: float = Field(6, ge=1, le=60)
+    duration_months: float = Field(3, ge=1, le=60)
     complexity: Literal["Low", "Medium", "High", "Very High"] = "Medium"
     methodology: Literal["Agile", "Waterfall", "Hybrid"] = "Agile"
-    hourly_rate_usd: float = Field(75.0, ge=10, le=500)
+    hourly_rate_usd: float = Field(50.0, gt=0, le=500)
     tech_stack: TechStack = Field(default_factory=list)
     integration_count: int = Field(2, ge=0, le=15)
     volatility_score: int = Field(3, ge=1, le=5)

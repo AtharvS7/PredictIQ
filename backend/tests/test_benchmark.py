@@ -29,7 +29,7 @@ class TestBenchmarkComparison:
             effort_hours_likely=3500.0,
             cost_likely_usd=262500.0,
             duration_months=8.0,
-            hourly_rate=75.0,
+            hourly_rate=50.0,
         )
         assert isinstance(result, str)
 
@@ -40,7 +40,7 @@ class TestBenchmarkComparison:
             effort_hours_likely=3500.0,
             cost_likely_usd=262500.0,
             duration_months=8.0,
-            hourly_rate=75.0,
+            hourly_rate=50.0,
         )
         assert len(result) > 10
 
@@ -51,7 +51,7 @@ class TestBenchmarkComparison:
             effort_hours_likely=3500.0,
             cost_likely_usd=262500.0,
             duration_months=8.0,
-            hourly_rate=75.0,
+            hourly_rate=50.0,
         )
         assert "project" in result.lower() or "data" in result.lower() or "benchmark" in result.lower()
 
@@ -62,7 +62,7 @@ class TestBenchmarkComparison:
             effort_hours_likely=100000.0,
             cost_likely_usd=7500000.0,
             duration_months=36.0,
-            hourly_rate=75.0,
+            hourly_rate=50.0,
         )
         assert isinstance(result, str)
 
@@ -73,6 +73,6 @@ class TestBenchmarkComparison:
             effort_hours_likely=200.0,
             cost_likely_usd=15000.0,
             duration_months=2.0,
-            hourly_rate=75.0,
+            hourly_rate=50.0,
         )
         assert isinstance(result, str)

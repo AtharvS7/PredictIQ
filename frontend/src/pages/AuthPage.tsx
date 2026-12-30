@@ -84,7 +84,7 @@ export default function AuthPage() {
     }}>
 
       {/* SEO */}
-      <SEOHead title="Sign In" description="Sign in or create an account to start estimating your software project costs with Predictify." />
+      <SEOHead title="Sign In" description="Sign in or create an account to start estimating your software project costs with PredictIQ." />
 
       {/* Navigation Bar */}
       <Navbar />
@@ -110,7 +110,7 @@ export default function AuthPage() {
           <div style={{ textAlign: 'center', marginBottom: 32 }}>
             <img
               src={logoImg}
-              alt="Predictify Logo"
+              alt="PredictIQ Logo"
               width={56}
               height={56}
               loading="eager"

@@ -5,9 +5,11 @@ import SharedEstimatePage from '../SharedEstimatePage';
 
 const result = {
   project_name: 'Shared CRM', version: 1, created_at: '2026-01-01',
-  inputs: { project_type: 'Web App', team_size: 4, duration_months: 6, complexity: 'Medium', tech_stack: ['React'] },
-  outputs: { cost_likely_usd: 10000, cost_min_usd: 8000, cost_max_usd: 14000, effort_likely_hours: 200,
-    timeline_likely_weeks: 24, risk_level: 'Low', confidence_pct: 70, top_risks: [] },
+  inputs: { project_type: 'Web App', team_size: 4, duration_months: 3, complexity: 'Medium', tech_stack: ['React'] },
+  outputs: {
+    cost_likely_usd: 10000, cost_min_usd: 8000, cost_max_usd: 14000, effort_likely_hours: 200,
+    timeline_likely_weeks: 24, risk_level: 'Low', confidence_pct: 70, top_risks: []
+  },
 };
 function mount() {
   render(<MemoryRouter initialEntries={['/share/token']}><Routes>

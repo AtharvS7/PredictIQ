@@ -16,8 +16,8 @@ class TestSettingsDefaults:
         assert len(parts) >= 2  # At least major.minor
 
     def test_default_hourly_rate(self):
-        """Default hourly rate should be 75.0."""
-        assert settings.DEFAULT_HOURLY_RATE_USD == 75.0
+        """Default hourly rate should be 50.0."""
+        assert settings.DEFAULT_HOURLY_RATE_USD == 50.0
 
     def test_production_rejects_ephemeral_local_storage(self):
         with pytest.raises(ValueError, match="Production requires S3"):

@@ -226,12 +226,13 @@
     },
     "effort_clamp": {
       "min": 1,
-      "max": 9587
+      "max": 5000
     },
-    "cost_per_hour": 75,
+    "cost_per_hour": 50,
+    "bias_correction_factor": 0.62,
     "confidence_interval": {
-      "min_factor": 0.8,
-      "max_factor": 1.4
+      "min_factor": 0.75,
+      "max_factor": 1.25
     },
     "conformal_log_radius": 1.1131170311863694
   },

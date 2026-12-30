@@ -9,7 +9,7 @@ vi.mock('@/App', () => ({ useToast: () => ({ addToast: mocks.toast }), useTheme:
 vi.mock('@/components/shared/Navbar', () => ({ default: () => null }));
 vi.mock('@/components/shared/Sidebar', () => ({ default: () => null }));
 vi.mock('@/components/shared/CurrencySelector', () => ({ default: () => null }));
-vi.mock('@/store/authStore', () => ({ useAuthStore: () => ({ user: { uid: 'test' }, profile: { full_name: 'Test', hourly_rate_usd: 75, currency: 'USD' }, updateProfile: mocks.update }) }));
+vi.mock('@/store/authStore', () => ({ useAuthStore: () => ({ user: { uid: 'test' }, profile: { full_name: 'Test', hourly_rate_usd: 50, currency: 'USD' }, updateProfile: mocks.update }) }));
 vi.mock('@/store/currencyStore', () => ({ useCurrencyStore: Object.assign(
   (select: (state: unknown) => unknown) => select({ currency: 'INR', getRate: () => 80 }),
   { getState: () => ({ setCurrency: mocks.currency }) },
@@ -24,7 +24,7 @@ describe('Estimate input contract', () => {
     fireEvent.click(screen.getByRole('button', { name: /manual/i }));
     fireEvent.change(screen.getByLabelText('Project Name'), { target: { value: 'Rate regression' } });
     const rate = screen.getByLabelText('Hourly Rate (INR/hour)');
-    expect(rate).toHaveValue(6000);
+    expect(rate).toHaveValue(4000);
     fireEvent.change(rate, { target: { value: '8000' } });
     fireEvent.click(screen.getByRole('button', { name: /generate estimate/i }));
     // A request must already have started, without advancing timers or fake stages.
@@ -39,7 +39,7 @@ describe('Estimate input contract', () => {
 
 describe('Settings input contract', () => {
   beforeEach(() => vi.clearAllMocks());
-  it.each(['', '0', '501'])('rejects invalid hourly rate %s without silently saving 75', async value => {
+  it.each(['', '0', '501'])('rejects invalid hourly rate %s without silently saving 50', async value => {
     render(<MemoryRouter><SettingsPage /></MemoryRouter>);
     fireEvent.change(screen.getByLabelText('Hourly Rate (USD)'), { target: { value } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));

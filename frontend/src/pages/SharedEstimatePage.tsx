@@ -51,7 +51,7 @@ export default function SharedEstimatePage() {
 
   const money = (value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
   return <main style={{ maxWidth: 900, margin: 'auto', padding: '2rem', color: 'var(--text-primary)' }}>
-    <Link to="/">Predictify</Link>
+    <Link to="/">PredictIQ</Link>
     <p>Shared estimate · Read only</p>
     {loading && <p role="status">Loading estimate…</p>}
     {error && <p role="alert">{error}</p>}

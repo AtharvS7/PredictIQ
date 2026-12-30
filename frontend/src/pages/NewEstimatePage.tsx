@@ -103,10 +103,10 @@ export default function NewEstimatePage() {
     project_name: '',
     project_type: 'Web App',
     team_size: 5,
-    duration_months: 6,
+    duration_months: 3,
     complexity: 'Medium',
     methodology: 'Agile',
-    hourly_rate_usd: 75,
+    hourly_rate_usd: 25,
     tech_stack: '' as string,
     integration_count: 2,
     volatility_score: 3,
@@ -180,10 +180,10 @@ export default function NewEstimatePage() {
           project_name: nlp.project_name || file.name.replace(/\.[^/.]+$/, ''),
           project_type: nlp.project_type || 'Web App',
           team_size: nlp.team_size || 5,
-          duration_months: nlp.duration_months || 6,
+          duration_months: nlp.duration_months || 3,
           complexity: nlp.complexity || 'Medium',
           methodology: nlp.methodology || 'Agile',
-          hourly_rate_usd: 75,
+          hourly_rate_usd: 25,
           tech_stack: techArray.join(', '),
           integration_count: nlp.integration_count ?? 2,
           volatility_score: nlp.volatility_score || 3,
@@ -716,7 +716,7 @@ export default function NewEstimatePage() {
                     <input
                       type="number"
                       style={{ ...fieldStyle, flex: 1 }}
-                      min={10 * getRate()}
+                      min={0.01 * getRate()}
                       max={500 * getRate()}
                       step="any"
                       required

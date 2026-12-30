@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 /**
- * Predictify — Playwright E2E Configuration
+ * PredictIQ — Playwright E2E Configuration
  * Runs against the local dev server (frontend:5173 + backend:8000).
  */
 export default defineConfig({

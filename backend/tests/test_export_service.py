@@ -20,7 +20,7 @@ def _make_estimate(project_name="Test Project"):
             "methodology": "Agile",
             "team_size": 5,
             "duration_months": 6,
-            "hourly_rate_usd": 75.0,
+            "hourly_rate_usd": 50.0,
             "tech_stack": ["Python", "React"],
         },
         "outputs": {

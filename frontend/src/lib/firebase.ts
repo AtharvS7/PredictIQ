@@ -1,5 +1,5 @@
 /**
- * Predictify — Firebase Client Initialization
+ * PredictIQ — Firebase Client Initialization
  * Replaces the former Supabase client.
  */
 import { initializeApp } from 'firebase/app';

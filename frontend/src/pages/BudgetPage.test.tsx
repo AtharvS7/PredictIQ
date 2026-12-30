@@ -10,11 +10,11 @@ vi.mock('@/store/authStore', () => ({ useAuthStore: (selector: (s: unknown) => u
 vi.mock('@/lib/budgets', () => ({ listBudgets: vi.fn(), saveBudget: vi.fn() }));
 
 const saved: SavedBudget = { id: 'budget-id', created_at: '2026-09-28T12:00:00Z', method: 'manual_task_budget_v1',
-  inputs: { project_name: 'Release', contingency_pct: '10', tasks: [{ name: 'Build', low_hours: '10', likely_hours: '20', high_hours: '30', hourly_rate_usd: '75' }] },
+  inputs: { project_name: 'Release', contingency_pct: '10', tasks: [{ name: 'Build', low_hours: '10', likely_hours: '20', high_hours: '30', hourly_rate_usd: '50' }] },
   totals: { low_hours: '10', likely_hours: '20', high_hours: '30', low_cost_usd: '825.00', likely_cost_usd: '1650.00', high_cost_usd: '2475.00' } };
 function fill() {
   for (const [label, value] of [['Project name', 'Release'], ['Contingency (%)', '10'], ['Task name', 'Build'],
-    ['Low hours', '10'], ['Likely hours', '20'], ['High hours', '30'], ['Rate (USD/hour)', '75']]) {
+    ['Low hours', '10'], ['Likely hours', '20'], ['High hours', '30'], ['Rate (USD/hour)', '50']]) {
     fireEvent.change(screen.getByLabelText(label), { target: { value } });
   }
 }

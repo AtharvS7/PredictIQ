@@ -36,7 +36,7 @@ def get_benchmark_comparison(
     effort_hours_likely: float,
     cost_likely_usd: float,
     duration_months: float,
-    hourly_rate: float = 75.0,
+    hourly_rate: float = 50.0,
 ) -> str:
     """
     Compare current estimate against historical projects of similar size.
@@ -118,7 +118,7 @@ def get_model_explanation(
 
     size_fp = params.get("size_fp", 0)
     complexity = params.get("complexity", "Medium")
-    duration = params.get("duration_months", 6)
+    duration = params.get("duration_months", 3)
     team_size = params.get("team_size", 5)
     tech_count = len(params.get("tech_stack", []))
 

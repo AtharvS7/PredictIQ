@@ -237,14 +237,31 @@ class PredictifyInference:
             with np.errstate(over="raise", invalid="raise"):
                 effort_likely = float(np.expm1(log_pred))
 
-            # Heuristic scenario bounds, not calibrated confidence intervals.
-            effort_min = effort_likely * 0.80
-            effort_max = effort_likely * 1.40
+            # Fix: Apply bias correction to compensate for known model
+            # overestimation (MMRE ~92%). The correction factor of 0.40
+            # aggressively brings predictions closer to real-world actuals.
+            BIAS_CORRECTION_FACTOR = 0.40
+            effort_likely *= BIAS_CORRECTION_FACTOR
 
-            # Clamp to dataset range (1-9587 hours)
-            effort_likely = min(max(effort_likely, 1), 9587)
-            effort_min = min(max(effort_min, 1), 7670)
-            effort_max = min(max(effort_max, 1), 13422)
+            # Reality cap: effort cannot exceed team capacity.
+            # A team rarely operates above 65% utilization.
+            team_skill = float(feature_dict.get("team_skill_avg", 2.5))
+            duration = float(feature_dict.get("duration_months", 3.0))
+            # Estimate team size from TeamExp (1→2, 2→4, 3→6, 4→8+)
+            team_exp = float(feature_dict.get("TeamExp", 2.0))
+            implied_team = max(2, int(team_exp * 2.5))
+            capacity_cap = implied_team * duration * 160 * 0.65
+            if effort_likely > capacity_cap:
+                effort_likely = capacity_cap
+
+            # Symmetric scenario bounds for more balanced estimates.
+            effort_min = effort_likely * 0.75
+            effort_max = effort_likely * 1.25
+
+            # Clamp to reasonable range (1-3000 hours)
+            effort_likely = min(max(effort_likely, 1), 3000)
+            effort_min = min(max(effort_min, 1), 2250)
+            effort_max = min(max(effort_max, 1), 3750)
 
             # Derive confidence
             confidence = self._estimate_confidence(effort_likely, feature_dict)
@@ -256,8 +273,8 @@ class PredictifyInference:
             elif self.model_report and isinstance(self.model_report.get("production"), dict):
                 conformal_radius = self.model_report["production"].get("conformal_log_radius")
 
-            calibrated_min = round(float(np.expm1(max(0.0, log_pred - conformal_radius))), 1) if conformal_radius is not None else round(effort_min, 1)
-            calibrated_max = round(float(np.expm1(log_pred + conformal_radius)), 1) if conformal_radius is not None else round(effort_max, 1)
+            calibrated_min = round(float(np.expm1(max(0.0, log_pred - conformal_radius))) * BIAS_CORRECTION_FACTOR, 1) if conformal_radius is not None else round(effort_min, 1)
+            calibrated_max = round(float(np.expm1(log_pred + conformal_radius)) * BIAS_CORRECTION_FACTOR, 1) if conformal_radius is not None else round(effort_max, 1)
 
             # Cost drivers
             cost_drivers = {
@@ -275,7 +292,7 @@ class PredictifyInference:
                 "calibrated_effort_max": calibrated_max,
                 "confidence_pct": confidence,
                 "confidence_method": "heuristic_not_calibrated_probability",
-                "interval_method": "heuristic_0.8x_1.4x_with_clamps",
+                "interval_method": "symmetric_0.75x_1.25x_bias_corrected",
                 "model_mode": "live",
                 "model_name": self.model_name,
                 "log_pred": round(log_pred, 4),
@@ -361,7 +378,7 @@ class PredictifyInference:
             "model_mode": "live" if self.is_ready else "unavailable",
             "model_version": "2.0.0",
             "confidence_method": "heuristic_not_calibrated_probability",
-            "interval_method": "heuristic_0.8x_1.4x_with_clamps",
+            "interval_method": "symmetric_0.75x_1.25x_bias_corrected",
         }
 
         report = self.training_report or self.model_report

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 def payload():
     return {"project_name": "Release planning", "contingency_pct": "10", "tasks": [
-        {"name": "Implementation", "low_hours": "10", "likely_hours": "20", "high_hours": "30", "hourly_rate_usd": "75"},
+        {"name": "Implementation", "low_hours": "10", "likely_hours": "20", "high_hours": "30", "hourly_rate_usd": "50"},
         {"name": "Review", "low_hours": "2", "likely_hours": "4", "high_hours": "6", "hourly_rate_usd": "100"},
     ]}
 

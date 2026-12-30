@@ -33,7 +33,7 @@ def test_malformed_estimate_id_never_reaches_database(monkeypatch, method, suffi
 
 def test_historical_inputs_have_unknown_prediction_controls():
     inputs = EstimateInputs(project_type="Web App", tech_stack=[], team_size=5,
-        duration_months=6, complexity="Medium", methodology="Agile", hourly_rate_usd=75)
+        duration_months=3, complexity="Medium", methodology="Agile", hourly_rate_usd=50)
     for name in ("feature_count", "integration_count", "volatility_score", "team_experience", "size_fp"):
         assert getattr(inputs, name) is None
 

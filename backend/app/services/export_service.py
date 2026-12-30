@@ -150,7 +150,7 @@ def generate_pdf_report(
     ))
 
     # Meta info
-    hourly_rate_display = fmt(inputs.get("hourly_rate_usd", 75))
+    hourly_rate_display = fmt(inputs.get("hourly_rate_usd", 50))
     meta_data = [
         ["Generated:", datetime.now().strftime("%B %d, %Y at %I:%M %p")],
         ["Currency:", f"{cc} ({symbol.strip()})"],

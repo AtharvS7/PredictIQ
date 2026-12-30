@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * Predictify — E2E Smoke Tests
+ * PredictIQ — E2E Smoke Tests
  * Basic tests to verify the app loads and key pages are accessible.
  * Run with: npx playwright test
  */
@@ -10,7 +10,7 @@ test.describe('Landing Page', () => {
   test('should load and show app name', async ({ page }) => {
     await page.goto('/');
     // Landing page should contain the app name
-    await expect(page.locator('body')).toContainText(/Predictify/i);
+    await expect(page.locator('body')).toContainText(/PredictIQ/i);
   });
 
   test('should have navigation elements', async ({ page }) => {

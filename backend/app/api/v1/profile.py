@@ -89,7 +89,7 @@ async def create_or_update_profile(
             user.id,
             data.full_name or "",
             data.avatar_url or "",
-            data.hourly_rate_usd or 75.0,
+            data.hourly_rate_usd or 50.0,
             data.currency or "USD",
             data.theme or "system",
             data.timezone or "UTC",

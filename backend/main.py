@@ -54,7 +54,7 @@ async def lifespan(app: FastAPI):
     # Initialize Firebase Admin SDK
     init_firebase()
 
-    # Initialize database connection pool
+    # Initialize database connection pool (non-fatal — lazy reconnect enabled)
     await init_db_pool()
     from app.services.role_sync import reconcile_roles
     role_worker = asyncio.create_task(reconcile_roles())

@@ -673,7 +673,7 @@ def save_artifacts(
                 "mean": int(y_true.mean()),
             },
             "effort_clamp": {"min": 1, "max": 9587},
-            "cost_per_hour": 75,
+            "cost_per_hour": 50,
             "confidence_interval": {"min_factor": 0.80, "max_factor": 1.40},
             "conformal_log_radius": conformal_log_radius,
         },

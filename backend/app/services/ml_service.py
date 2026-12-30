@@ -131,7 +131,7 @@ class MLService:
         else:
             size_fp = float(params["size_fp"])
 
-        duration = float(params.get("duration_months", 6.0))
+        duration = float(params.get("duration_months", 3.0))
         team_size = int(params.get("team_size", 4))
         if not np.isfinite([size_fp, duration]).all() or size_fp <= 0 or duration <= 0 or team_size <= 0:
             raise ValueError("Project size, duration and team size must be positive and finite")

@@ -183,7 +183,7 @@ class TestViewerRouteAccess:
                 "duration_months": 6,
                 "complexity": "Medium",
                 "methodology": "Agile",
-                "hourly_rate_usd": 75.0,
+                "hourly_rate_usd": 50.0,
                 "tech_stack": [],
             })
             assert resp.status_code == 403
@@ -205,7 +205,7 @@ class TestViewerRouteAccess:
         mock_pool.fetchrow = AsyncMock(return_value={
             "id": "test-user-rbac", "full_name": "Test", "role": "viewer",
             "currency": "USD", "theme": "system", "timezone": "UTC",
-            "hourly_rate_usd": 75.0, "avatar_url": "",
+            "hourly_rate_usd": 50.0, "avatar_url": "",
             "created_at": datetime.now(timezone.utc), "updated_at": datetime.now(timezone.utc),
         })
         try:
@@ -246,7 +246,7 @@ class TestEditorRouteAccess:
                 "duration_months": 6,
                 "complexity": "Medium",
                 "methodology": "Agile",
-                "hourly_rate_usd": 75.0,
+                "hourly_rate_usd": 50.0,
                 "tech_stack": [],
             })
             assert resp.status_code == 200

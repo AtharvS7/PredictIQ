@@ -23,6 +23,7 @@ import urllib.request
 import urllib.error
 from pathlib import Path
 
+
 ROOT = Path(__file__).resolve().parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"

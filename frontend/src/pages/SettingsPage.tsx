@@ -19,7 +19,7 @@ export default function SettingsPage() {
   const [rateEdit, setHourlyRate] = useState<string | null>(null);
   const [currencyEdit, setCurrency] = useState<string | null>(null);
   const fullName = nameEdit ?? profile?.full_name ?? '';
-  const hourlyRate = rateEdit ?? profile?.hourly_rate_usd?.toString() ?? '75';
+  const hourlyRate = rateEdit ?? profile?.hourly_rate_usd?.toString() ?? '25';
   const currency = currencyEdit ?? profile?.currency ?? 'USD';
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -34,8 +34,8 @@ export default function SettingsPage() {
 
   const handleSave = async () => {
     const rate = Number(hourlyRate);
-    if (!hourlyRate.trim() || !Number.isFinite(rate) || rate < 10 || rate > 500) {
-      setSaveError('Enter an hourly rate between 10 and 500 USD.');
+    if (!hourlyRate.trim() || !Number.isFinite(rate) || rate <= 0 || rate > 500) {
+      setSaveError('Enter an hourly rate greater than 0 (max 500 USD).');
       return;
     }
     setSaveError(null);
@@ -71,7 +71,7 @@ export default function SettingsPage() {
         background: 'var(--bg-primary)',
       }}
     >
-      <SEOHead title="Settings" description="Manage your Predictify account, profile, and application preferences." />
+      <SEOHead title="Settings" description="Manage your PredictIQ account, profile, and application preferences." />
       <Navbar />
 
       <div style={{ display: 'flex' }}>
@@ -164,7 +164,7 @@ export default function SettingsPage() {
                   max={500}
                   step="any"
                 />
-                <p id="settings-rate-help" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>10–500 USD per hour. Display currency does not change this amount.</p>
+                <p id="settings-rate-help" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>0.01–500 USD per hour. Display currency does not change this amount.</p>
               </div>
 
               <div>
@@ -264,7 +264,7 @@ export default function SettingsPage() {
                   margin: 0,
                 }}
               >
-                Sign out of your Predictify account
+                Sign out of your PredictIQ account
               </p>
             </div>
 

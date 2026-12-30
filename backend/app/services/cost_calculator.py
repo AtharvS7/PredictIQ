@@ -9,12 +9,12 @@ import structlog
 
 logger = structlog.get_logger()
 
-# IFPUG complexity weights
+# IFPUG complexity weights (calibrated to reduce overestimation)
 COMPLEXITY_WEIGHTS = {
-    "simple": 5,
-    "medium": 10,
-    "complex": 20,
-    "epic": 35,
+    "simple": 4,
+    "medium": 7,
+    "complex": 14,
+    "epic": 25,
 }
 
 # Value Adjustment Factor by complexity level
@@ -64,13 +64,13 @@ def estimate_function_points(
     """
     # Assign complexity tiers to features
     if complexity in ("Low",):
-        tier_dist = {"simple": 0.6, "medium": 0.3, "complex": 0.1, "epic": 0.0}
+        tier_dist = {"simple": 0.65, "medium": 0.25, "complex": 0.10, "epic": 0.0}
     elif complexity in ("Medium",):
-        tier_dist = {"simple": 0.3, "medium": 0.4, "complex": 0.25, "epic": 0.05}
+        tier_dist = {"simple": 0.35, "medium": 0.40, "complex": 0.20, "epic": 0.05}
     elif complexity in ("High",):
-        tier_dist = {"simple": 0.1, "medium": 0.3, "complex": 0.4, "epic": 0.2}
+        tier_dist = {"simple": 0.15, "medium": 0.35, "complex": 0.35, "epic": 0.15}
     else:  # Very High
-        tier_dist = {"simple": 0.05, "medium": 0.2, "complex": 0.4, "epic": 0.35}
+        tier_dist = {"simple": 0.10, "medium": 0.25, "complex": 0.40, "epic": 0.25}
 
     # Calculate raw FP from features
     raw_fp = sum(
@@ -108,7 +108,7 @@ def calculate_cost(
     effort_hours_likely: float,
     effort_hours_min: float,
     effort_hours_max: float,
-    hourly_rate_usd: float = 75.0,
+    hourly_rate_usd: float = 25.0,
 ) -> dict:
     """
     Layer 3: Convert effort hours to monetary cost.

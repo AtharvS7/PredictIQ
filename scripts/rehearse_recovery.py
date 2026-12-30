@@ -78,7 +78,7 @@ async def rehearse(dsn, output, pg_bin):
         await connection.execute('INSERT INTO budgets(user_id,inputs_json) VALUES($1,$2)', owner,
                                  json.dumps({'project_name': 'Recovery budget', 'contingency_pct': '0',
                                              'tasks': [{'name': 'Review', 'low_hours': '1', 'likely_hours': '2',
-                                                        'high_hours': '3', 'hourly_rate_usd': '75'}]}))
+                                                        'high_hours': '3', 'hourly_rate_usd': '50'}]}))
         before = await fingerprints(connection)
         if await connection.fetchval('SELECT version_num FROM alembic_version') != HEAD:
             raise ValueError('Unexpected migration head')

@@ -12,7 +12,7 @@ class UserProfile(BaseModel):
     id: str
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None
-    hourly_rate_usd: float = 75.0
+    hourly_rate_usd: float = 50.0
     currency: str = "USD"
     theme: str = "system"
     timezone: str = "UTC"
@@ -24,7 +24,7 @@ class UserProfileUpdate(BaseModel):
     """Request body for updating user profile."""
     full_name: Optional[str] = Field(None, max_length=200)
     avatar_url: Optional[str] = Field(None, max_length=2048)
-    hourly_rate_usd: Optional[float] = Field(None, ge=10, le=500)
+    hourly_rate_usd: Optional[float] = Field(None, gt=0, le=500)
     currency: Optional[str] = Field(None, pattern=r"^[A-Z]{3}$")
     theme: Optional[Literal["light", "dark", "system"]] = None
     timezone: Optional[str] = Field(None, min_length=1, max_length=100)
