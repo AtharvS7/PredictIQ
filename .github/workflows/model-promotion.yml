@@ -1,0 +1,44 @@
+name: Model promotion checks
+
+# Evaluate eligibility only. This workflow never deploys or changes artifacts.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'backend/ml/artifacts/production_v2/**'
+  push:
+    paths:
+      - 'backend/ml/artifacts/production_v2/**'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate-validation:
+    name: Candidate accuracy and artifact integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.lock.txt
+      - run: python -m pip install --require-hashes -r backend/requirements.lock.txt
+      - name: Verify historical floors and deployed bundle
+        run: python scripts/check_metrics_floor.py
+      - name: Verify training and exported model predictions agree
+        run: python -m backend.ml.artifacts.train_production --output-dir .tools/model-candidate
+      - name: Require all held-out accuracy and coverage targets
+        run: python -m backend.ml.eval.run_s02_validation --check-targets --report-dir .tools/candidate-evidence
+      - name: Preserve candidate report on threshold failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-validation
+          path: .tools/candidate-evidence/loso_disjoint_v1.json
+          if-no-files-found: warn

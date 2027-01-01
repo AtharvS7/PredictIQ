@@ -133,8 +133,10 @@ class OrgCalibrationService:
 
         w = self.compute_shrinkage_weight(k)
         beta0_cal = self.beta0_global + w * delta_log_a
-        a_cal = float(math.exp(beta0_cal))
-        scaling_ratio = float(a_cal / self.a_global)
+        # Apply the same safety limits in preview and inference.
+        log_scale = min(math.log(3.0), max(math.log(0.33), beta0_cal - self.beta0_global))
+        scaling_ratio = round(math.exp(log_scale), 4)
+        a_cal = self.a_global * scaling_ratio
 
         # Calibrated predictions on actuals
         pred_after = np.maximum(a_cal * (sizes_arr ** self.b_global), 1.0)

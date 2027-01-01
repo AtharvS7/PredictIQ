@@ -18,6 +18,8 @@ import numpy as np
 import structlog
 from fastapi import HTTPException
 
+from app.services.org_calibration import OrgCalibrationService
+
 try:
     from backend.ml.artifacts.loader import ProductionModelBundle, load_production_model
 except ModuleNotFoundError:
@@ -29,8 +31,17 @@ logger = structlog.get_logger()
 HOURS_PER_PERSON_MONTH = 152.0
 
 # Empirical dataset bounds from projects_v2.csv
-DATASET_MIN_FP = 4.0
-DATASET_MAX_FP = 4100.0
+DATASET_MIN_FP = 9.0
+DATASET_MAX_FP = 18137.48
+SPARSE_REGION_FP = 4100.0
+
+
+def require_prediction_mode() -> None:
+    """Manual deployments may replay stored results but cannot generate predictions."""
+    from app.core.config import settings
+
+    if settings.RELEASE_MODE != "prediction":
+        raise HTTPException(503, "Prediction service is unavailable")
 
 
 class MLService:
@@ -71,6 +82,11 @@ class MLService:
             }
         return self.bundle.get_model_info()
 
+    def calibration_service(self) -> OrgCalibrationService:
+        """Preview and inference must use the coefficients of the active artifact."""
+        model = self.bundle.model
+        return OrgCalibrationService(beta0_global=model.beta0_, b_global=model.b_)
+
     def get_model_native_explanation(
         self, params: dict[str, Any] | None = None, effort_hours: float = 0.0
     ) -> dict[str, Any]:
@@ -104,11 +120,11 @@ class MLService:
 
         text = (
             f"The estimated effort of {effort_hours:,.0f} hours is produced by a monotone power-law model "
-            f"(version {expl['model_version']}) trained on {expl['dataset_records']} empirical software projects. "
+            f"(version {expl['model_version']}) built from a dataset of {expl['dataset_records']} software projects. "
             f"Effort scales with functional size at an elasticity of b={b:.3f}."
         )
         if params.get("duration_months"):
-            text += " Planned duration is used for schedule and timeline planning; it does not alter raw effort estimates."
+            text += " Planned duration affects schedule feasibility only."
         return text
 
     def predict(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -135,19 +151,20 @@ class MLService:
                 flat[k] = v
 
         # 2. Extract and validate size_fp
-        size_source = "user"
-        if isinstance(params.get("size_fp"), dict) and "source" in params["size_fp"]:
-            size_source = params["size_fp"]["source"]
-        elif flat.get("size_source") in ("nlp", "user"):
-            size_source = flat["size_source"]
+        nested = params["size_fp"] if isinstance(params.get("size_fp"), dict) else {}
+        if flat.get("size_source") and nested.get("source") and flat["size_source"] != nested["source"]:
+            raise HTTPException(422, "Conflicting size sources")
+        size_source = flat.get("size_source") or nested.get("source") or "user"
+        if size_source not in ("nlp", "user", "proxy", "verified"):
+            raise HTTPException(422, "Unsupported size source")
         size_fp_val = flat.get("size_fp")
         if size_fp_val is None:
             # Check NLP derivation fallback
             fc = flat.get("feature_count")
             if fc is not None and float(fc) > 0:
-                integ = flat.get("integration_count", 2) or 2
+                integ = flat.get("integration_count") if flat.get("integration_count") is not None else 2
                 size_fp_val = float(fc) * 8.0 + float(integ) * 5.0
-                size_source = "nlp"
+                size_source = "nlp" if isinstance(params.get("feature_count"), dict) else "proxy"
             else:
                 raise HTTPException(
                     status_code=422,
@@ -156,16 +173,16 @@ class MLService:
 
         try:
             size_fp = float(size_fp_val)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             raise HTTPException(
                 status_code=422,
                 detail="Project size (size_fp) must be a valid number",
             ) from exc
 
-        if not np.isfinite(size_fp) or size_fp <= 0:
+        if not np.isfinite(size_fp) or size_fp <= 0 or size_fp > 100000 or isinstance(size_fp_val, bool):
             raise HTTPException(
                 status_code=422,
-                detail="Project size (size_fp) must be strictly positive and finite",
+                detail="Project size (size_fp) must be finite and in (0, 100000]",
             )
 
         # 3. Optional covariates
@@ -194,6 +211,9 @@ class MLService:
         elif size_fp > DATASET_MAX_FP:
             ood_flags.append(f"size_fp_exceeds_training_max ({size_fp:.1f} > {DATASET_MAX_FP})")
 
+        elif size_fp > SPARSE_REGION_FP:
+            ood_flags.append("sparse_training_region (only five projects above 4100 FP)")
+
         if duration_months is not None:
             if duration_months < 1.0 or duration_months > 60.0:
                 ood_flags.append(f"duration_months_extreme ({duration_months:.1f} mo)")
@@ -205,7 +225,7 @@ class MLService:
         # 5. Data Quality Tier
         if ood_flags or size_fp > DATASET_MAX_FP:
             tier = "C"
-        elif size_source in ("nlp", "default"):
+        elif size_source in ("nlp", "proxy"):
             nlp_conf = (
                 params.get("feature_count", {}).get("confidence", 0.6)
                 if isinstance(params.get("feature_count"), dict)
@@ -239,44 +259,50 @@ class MLService:
         effort_p25 = float(quantiles.get("p25", [effort_p10])[0])
         effort_p75 = float(quantiles.get("p75", [effort_p90])[0])
 
-        # Size uncertainty
-        if size_source == "nlp":
-            size_p10 = round(0.85 * size_fp, 1)
-            size_p50 = round(size_fp, 1)
-            size_p90 = round(1.15 * size_fp, 1)
-        elif isinstance(params.get("size_fp"), dict) and "uncertainty" in params["size_fp"]:
-            unc = params["size_fp"]["uncertainty"]
-            size_p10 = float(unc.get("p10", size_fp))
-            size_p50 = float(unc.get("p50", size_fp))
-            size_p90 = float(unc.get("p90", size_fp))
+        # Explicit bounds must refer to the same central size as the predictor.
+        bounds = params.get("size_uncertainty")
+        if bounds is None:
+            bounds = nested.get("uncertainty")
+        elif nested.get("uncertainty") is not None and nested["uncertainty"] != bounds:
+            raise HTTPException(422, "Conflicting size bounds")
+        size_p50 = size_fp
+        if bounds is not None:
+            try:
+                if not isinstance(bounds, dict) or set(bounds) - {"p10", "p50", "p90"}:
+                    raise ValueError
+                if any(isinstance(value, bool) for value in bounds.values()):
+                    raise ValueError
+                size_p10 = float(bounds["p10"])
+                size_p90 = float(bounds["p90"])
+                if not (0 < size_p10 <= size_fp <= size_p90 <= 100000
+                        and float(bounds.get("p50", size_fp)) == size_fp):
+                    raise ValueError
+            except (KeyError, ValueError, TypeError, OverflowError) as exc:
+                raise HTTPException(422, "Use 0 < p10 <= size = p50 <= p90 <= 100000") from exc
+        elif size_source in ("nlp", "proxy"):
+            size_p10, size_p90 = 0.85 * size_fp, 1.15 * size_fp
         else:
-            size_p10 = round(size_fp, 1)
-            size_p50 = round(size_fp, 1)
-            size_p90 = round(size_fp, 1)
+            size_p10 = size_p90 = size_fp
 
-        # Propagate size uncertainty into effort intervals (R04, R08)
         if size_p10 > 0 and size_p90 > size_p10 and (size_p10 < size_fp or size_p90 > size_fp):
             # Log-space variance combination: Var(ln E) ~= b^2 * Var(ln S) + Var(residuals)
-            b = float(self.get_model_native_explanation().get("size_elasticity_b", 0.827))
-            delta_s = 0.5 * (np.log(size_p90) - np.log(size_p10))
-            delta_e_size = b * delta_s
+            # Widen each tail independently. This is an approximation under
+            # independent size and residual errors, not guaranteed coverage.
+            b = self.bundle.model.b_
+            lower = b * (np.log(size_fp) - np.log(size_p10))
+            upper = b * (np.log(size_p90) - np.log(size_fp))
 
-            # Outer 80% conformal band combination
-            q80_model = 0.5 * (np.log(effort_p90) - np.log(effort_p10))
-            q80_combined = float(np.sqrt(q80_model**2 + delta_e_size**2))
+            def widen(value: float, extra: float, direction: int) -> float:
+                width = np.hypot(np.log(value / effort_p50), extra)
+                return float(effort_p50 * np.exp(direction * width))
 
-            effort_p10 = effort_p50 * np.exp(-q80_combined)
-            effort_p90 = effort_p50 * np.exp(q80_combined)
-
-            # Inner 50% likely band combination
-            q50_model = 0.5 * (np.log(effort_p75) - np.log(effort_p25))
-            q50_combined = float(np.sqrt(q50_model**2 + (0.526 * delta_e_size)**2))
-
-            effort_p25 = effort_p50 * np.exp(-q50_combined)
-            effort_p75 = effort_p50 * np.exp(q50_combined)
+            effort_p10 = widen(effort_p10, lower, -1)
+            effort_p90 = widen(effort_p90, upper, 1)
+            # Normal quantile ratio for the inner 50% and outer 80% bands.
+            effort_p25 = widen(effort_p25, 0.526 * lower, -1)
+            effort_p75 = widen(effort_p75, 0.526 * upper, 1)
 
         # Empirical-Bayes shrinkage to organization actuals (R05)
-        # Evaluated in R05: Relative MdAPE gain = 11.9% at k=3, 14.9% at k=5, 19.5% at k=10
         org_calibration = {
             "applied": False,
             "k_actuals": 0,
@@ -285,28 +311,11 @@ class MLService:
         }
         actuals = params.get("org_actuals") or flat.get("org_actuals")
         if actuals and isinstance(actuals, list):
-            valid_actuals = [
-                a for a in actuals
-                if isinstance(a, dict)
-                and float(a.get("size_fp", 0) or 0) > 0
-                and float(a.get("effort_hours", 0) or 0) > 0
-            ]
-            k_count = len(valid_actuals)
+            calibration = self.calibration_service().calibrate(actuals)
+            k_count = calibration.k_projects
             if k_count > 0:
-                # Variance ratio sigma^2 / tau^2 from 6-fold cross-validation
-                PRIOR_RATIO = 2.83
-                w_k = float(k_count / (k_count + PRIOR_RATIO))
-
-                residuals = []
-                for act in valid_actuals:
-                    s_act = float(act["size_fp"])
-                    e_act = float(act["effort_hours"])
-                    pred_act = float(self.bundle.predict_quantiles({"size_fp": s_act})["p50"][0])
-                    residuals.append(np.log(e_act) - np.log(pred_act))
-
-                mean_res = float(np.mean(residuals))
-                gamma_org = float(np.exp(w_k * mean_res))
-                gamma_org = float(np.clip(gamma_org, 0.33, 3.0))
+                w_k = calibration.shrinkage_weight
+                gamma_org = calibration.scaling_ratio
 
                 effort_p10 *= gamma_org
                 effort_p25 *= gamma_org
@@ -317,8 +326,8 @@ class MLService:
                 org_calibration = {
                     "applied": True,
                     "k_actuals": k_count,
-                    "shrinkage_weight": round(w_k, 3),
-                    "multiplier": round(gamma_org, 3),
+                    "shrinkage_weight": w_k,
+                    "multiplier": gamma_org,
                 }
 
         # Strict non-crossing guarantee: 1.0 <= p10 <= p25 <= p50 <= p75 <= p90
@@ -371,7 +380,7 @@ class MLService:
                 "p90": pm_p90,
             },
             "size": {
-                "value": round(size_fp, 1),
+                "value": size_fp,
                 "source": size_source,
                 "uncertainty": {
                     "p10": size_p10,
@@ -394,8 +403,6 @@ class MLService:
 
         logger.info(
             "ml_prediction_v2_complete",
-            size_fp=size_fp,
-            p50_effort=effort_p50,
             tier=tier,
             ood_count=len(ood_flags),
         )

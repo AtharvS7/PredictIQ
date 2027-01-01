@@ -104,7 +104,7 @@ class TestServingContractIntegration:
 
     def test_serving_ood_handling(self):
         """Massive or out-of-domain projects are safely diagnosed and assigned Tier C."""
-        params = {"size_fp": 9500.0, "duration_months": 80.0, "team_size": 60}
+        params = {"size_fp": 20000.0, "duration_months": 80.0, "team_size": 60}
         ml_res = ml_service.predict(params)
 
         assert ml_res["data_quality_tier"] == "C"
@@ -114,6 +114,13 @@ class TestServingContractIntegration:
         # Monotonicity must remain invariant even under extreme inputs
         effort = ml_res["effort_hours"]
         assert 1.0 <= effort["p10"] <= effort["p50"] <= effort["p90"]
+
+    def test_sparse_region_is_distinct_from_extrapolation(self):
+        for fp in (8000.0, 9500.0, 18137.48):
+            result = ml_service.predict({"size_fp": fp})
+            assert result["data_quality_tier"] == "C"
+            assert any("sparse_training_region" in flag for flag in result["ood_flags"])
+            assert not any("exceeds_training_max" in flag for flag in result["ood_flags"])
 
     def test_serving_zero_fabricated_features(self):
         """Banned features must never leak into inputs or outputs."""

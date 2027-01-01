@@ -50,6 +50,7 @@ EXPECTED_DATASET_SHA256 = (
 )
 EXPECTED_DATASET_RECORDS = 915
 EXPECTED_MODEL_VERSION = "2.0.0-rc.3"
+APPROVED_MANIFEST_SHA256 = "6980e6a176bc7f1c6e37fbcd49724ed4710d56b9f448b901efbc925969d4d7d8"
 REQUIRED_MANIFEST_KEYS: frozenset[str] = frozenset(
     [
         "model_version",
@@ -247,8 +248,9 @@ class ProductionModelBundle:
             "best_model": self.architecture,
             "training_samples": self.manifest.get("dataset_records", 915),
             "n_features": len(self.allowed_inputs),
-            "r2_score": 0.314,
-            "mdape": 0.539,
+            "model_sha256": self.manifest["file_hashes"]["model_params.json"],
+            "observed_size_range_fp": [9.0, 18137.48],
+            "sparse_above_fp": 4100.0,
             "dataset_sources": ["china", "desharnais", "kitchenham", "maxwell", "albrecht", "att_aptness"],
             "confidence_method": "mondrian_split_conformal_80pct",
             "interval_method": "inductive_conformal_p10_p50_p90",
@@ -329,6 +331,9 @@ def load_production_model(
     manifest_raw_sha256 = _compute_sha256(manifest_file)
     manifest_sha256 = manifest_canonical_sha256
 
+    if dir_path == DEFAULT_PRODUCTION_ARTIFACTS_DIR.resolve() and manifest_sha256 != APPROVED_MANIFEST_SHA256:
+        raise RuntimeError("Production manifest does not match the approved release.")
+
     if expected_manifest_hash is not None:
         if (
             manifest_canonical_sha256.lower() != expected_manifest_hash.lower()
@@ -401,6 +406,8 @@ def load_production_model(
 
     for fname, expected_hash in file_hashes.items():
         artifact_path = dir_path / fname
+        if fname not in REQUIRED_ARTIFACT_FILES or artifact_path.resolve().parent != dir_path:
+            raise RuntimeError("Unexpected artifact path in manifest.")
         if not artifact_path.exists() or not artifact_path.is_file():
             raise RuntimeError(
                 f"Required production artifact file missing: {fname} at {artifact_path}"
@@ -436,6 +443,8 @@ def load_production_model(
         ) from exc
 
     _validate_model_params_schema(params_data, model_params_file)
+    if params_data["model_version"] != manifest["model_version"] or params_data["architecture"] != manifest["architecture"]:
+        raise RuntimeError("Model version or architecture mismatch between parameters and manifest.")
 
     p = params_data.get("parameters", {})
     base_p = p.get("base_marginal", p)

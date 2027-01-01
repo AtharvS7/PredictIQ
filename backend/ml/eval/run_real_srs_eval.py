@@ -12,7 +12,7 @@ Key Capabilities:
 4. Automated Human-in-the-Loop Ground Truth Integration: Reads user-labeled CSV from
    docs/data/nlp_real_labeling_template.csv (or docs/data/nlp_real_labeled.csv) when present
    and calculates true empirical error without fabricating ground truth.
-5. Outputs raw structured evidence to docs/evidence/s05_real_srs_results.json.
+5. The command-line entry point writes local measurements under .tools/evidence.
 """
 
 from __future__ import annotations
@@ -351,12 +351,6 @@ def evaluate_real_srs_extractor(
         "per_document_results": doc_records,
     }
 
-    # Dump results
-    evidence_dir = _REPO_ROOT / "docs" / "evidence"
-    evidence_dir.mkdir(parents=True, exist_ok=True)
-    out_file = evidence_dir / "s05_real_srs_results.json"
-    out_file.write_text(json.dumps(results, indent=2), encoding="utf-8")
-
     return results
 
 
@@ -431,4 +425,7 @@ def print_real_srs_summary(results: dict[str, Any]) -> None:
 
 if __name__ == "__main__":
     res = evaluate_real_srs_extractor()
+    evidence_dir = _REPO_ROOT / ".tools" / "evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / "s05_real_srs_results.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     print_real_srs_summary(res)

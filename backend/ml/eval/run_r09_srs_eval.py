@@ -348,12 +348,6 @@ def evaluate_srs_extractor() -> dict[str, Any]:
         "non_finite_outputs": non_finite_outputs,
     }
 
-    # Save output artifacts to docs/evidence
-    evidence_dir = _REPO_ROOT / "docs" / "evidence"
-    evidence_dir.mkdir(parents=True, exist_ok=True)
-    out_json = evidence_dir / "r09_srs_results.json"
-    out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
-
     return results
 
 
@@ -419,4 +413,7 @@ def print_summary_tables(results: dict[str, Any]) -> None:
 
 if __name__ == "__main__":
     res = evaluate_srs_extractor()
+    evidence_dir = _REPO_ROOT / ".tools" / "evidence"
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / "r09_srs_results.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
     print_summary_tables(res)

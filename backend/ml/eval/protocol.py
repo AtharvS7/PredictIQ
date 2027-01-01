@@ -8,6 +8,7 @@ Implements:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Sequence
@@ -15,9 +16,25 @@ from typing import Any, Iterator, Sequence
 import numpy as np
 import pandas as pd
 
+from backend.ml.artifact_safety import REVOKED_DATA_SHA256
+
 DEFAULT_DATASET_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "projects_v2.csv"
 )
+EXPECTED_DATASET_SHA256 = "b05ad3b0111d4ed3ff89b7aa2a0f653e494f81953c701916f27756d1746eede3"
+
+
+def verified_dataset_sha256(path: Path) -> str:
+    """Verify the historical byte pin while allowing LF and CRLF checkouts."""
+    raw = path.read_bytes()
+    canonical = raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    digest = hashlib.sha256(canonical).hexdigest()
+    if digest in REVOKED_DATA_SHA256 or hashlib.sha256(raw).hexdigest() in REVOKED_DATA_SHA256:
+        raise ValueError("Revoked dataset.")
+    if digest != EXPECTED_DATASET_SHA256:
+        raise ValueError(f"Dataset SHA-256 mismatch: {digest}")
+    return digest
+
 
 EXPECTED_SOURCES = [
     "china",
@@ -80,6 +97,10 @@ def load_dataset(path: Path | str | None = None) -> pd.DataFrame:
 
     if not df["project_id"].is_unique:
         raise ValueError("Dataset contains non-unique project_id values.")
+
+    for key in ("project_id", "source"):
+        if df[key].isna().any() or df[key].astype(str).str.strip().eq("").any():
+            raise ValueError(f"Dataset contains missing {key}.")
 
     if (df["size_value"] <= 0).any() or not np.isfinite(df["size_value"]).all():
         raise ValueError("Dataset contains non-positive or non-finite size_value entries.")

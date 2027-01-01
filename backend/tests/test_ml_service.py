@@ -35,7 +35,10 @@ class TestMLServiceV2:
             or "MultivariateMonotoneModel" in info["best_model"]
         )
         assert info["training_samples"] == 915
-        assert info["mdape"] <= 0.55
+        # Accuracy is evaluated on held-out projects by promotion_checks.
+        # A model manifest contains no independently validated accuracy.
+        assert "mdape" not in info and "r2_score" not in info
+        assert info["model_sha256"] == "8066e9cf4c18f5fa45957bad9050cbab6effb68923a787f974640a463ede93d2"
         assert info["confidence_method"] == "mondrian_split_conformal_80pct"
 
     def test_valid_prediction_structure(self):
@@ -99,7 +102,7 @@ class TestMLServiceV2:
 
     def test_ood_detection_huge_size(self):
         """Size exceeding dataset maximum triggers OOD flag and tier C."""
-        result = ml_service.predict({"size_fp": 8000.0})
+        result = ml_service.predict({"size_fp": 20000.0})
         assert any("size_fp_exceeds_training_max" in flag for flag in result["ood_flags"])
         assert result["data_quality_tier"] == "C"
 
@@ -134,3 +137,38 @@ class TestMLServiceV2:
         assert result["effort_hours"]["p50"] > 0
         assert "T01" not in result
         assert "Transactions" not in result
+
+    def test_proxy_keeps_zero_integrations(self):
+        result = ml_service.predict({"feature_count": 5, "integration_count": 0})
+        assert result["size"]["value"] == 40
+        assert result["size"]["source"] == "proxy"
+        assert result["data_quality_tier"] == "B"
+
+    def test_asymmetric_size_bounds_preserve_central_estimate(self):
+        params = {"size_fp": 100.25, "size_source": "verified"}
+        original = ml_service.predict(params)["effort_hours"]
+        bounds = {"p10": 100.25, "p50": 100.25, "p90": 400.25}
+        res = ml_service.predict({**params, "size_uncertainty": bounds})
+        assert res["size"] == {"value": 100.25, "source": "verified", "uncertainty": bounds}
+        for key in ("p10", "p25", "p50"):
+            assert original[key] == res["effort_hours"][key]
+        for key in ("p75", "p90"):
+            assert original[key] < res["effort_hours"][key]
+
+    @pytest.mark.parametrize("bounds", [
+        {}, {"p10": 5}, {"p10": 50, "p90": 200, "p50": 99},
+        {"p10": 101, "p90": 110}, {"p10": 0, "p90": 100},
+        {"p10": 10, "p90": float("inf")}, {"p10": float("nan"), "p90": 200},
+    ])
+    def test_invalid_bounds_rejected(self, bounds):
+        with pytest.raises(HTTPException) as exc:
+            ml_service.predict({"size_fp": 100, "size_uncertainty": bounds})
+        assert exc.value.status_code == 422
+
+    def test_preview_inference_parity(self):
+        actuals = [{"size_fp": 100, "effort_hours": 2000}] * 5
+        preview = ml_service.calibration_service().calibrate(actuals)
+        applied = ml_service.predict({"size_fp": 100, "org_actuals": actuals})["org_calibration"]
+        assert applied["multiplier"] == preview.scaling_ratio
+        assert applied["shrinkage_weight"] == preview.shrinkage_weight
+        assert applied["k_actuals"] == preview.k_projects == 5

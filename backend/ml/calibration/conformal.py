@@ -151,8 +151,8 @@ def compute_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
     """Compute finite-sample corrected conformal prediction quantile.
 
     Formula:
-        q_level = ceil((n + 1) * (1 - alpha)) / n
-        q = Quantile(scores, q_level, method='higher')
+        rank = ceil((n + 1) * (1 - alpha))  # one-based
+        q = sorted(scores)[rank - 1]
 
     Parameters
     ----------
@@ -166,6 +166,9 @@ def compute_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
     float
         Conformal critical quantile threshold.
     """
+    scores = np.asarray(scores, dtype=float)
+    if scores.ndim != 1 or not np.isfinite(scores).all() or (scores < 0).any():
+        raise ValueError("Expected a vector of finite, nonnegative scores.")
     if len(scores) == 0:
         raise ValueError("Cannot compute conformal quantile on empty scores array.")
     if not (0.0 < alpha < 1.0):
@@ -176,12 +179,8 @@ def compute_conformal_quantile(scores: np.ndarray, alpha: float) -> float:
     target_idx = int(np.ceil((n + 1) * (1.0 - alpha)))
 
     if target_idx > n:
-        # If target order statistic exceeds sample count, use maximum observed score
-        return float(np.max(scores))
-
-    q_level = float(target_idx / n)
-    q_level = float(np.clip(q_level, 0.0, 1.0))
-    return float(np.quantile(scores, q_level, method="higher"))
+        raise ValueError("Too few calibration scores for a finite interval at this alpha.")
+    return float(np.partition(scores, target_idx - 1)[target_idx - 1])
 
 
 class ConformalIntervalPredictor(BaseEstimator, RegressorMixin):
@@ -267,7 +266,15 @@ class ConformalIntervalPredictor(BaseEstimator, RegressorMixin):
         """
         # Validate inputs against ML contract
         validate_and_extract_inputs(X)
+        if (X_cal is None) != (y_cal is None):
+            raise ValueError("Provide both X_cal and y_cal.")
         if X_cal is not None:
+            if X is X_cal or y is y_cal:
+                raise ValueError("Calibration requires separate observations.")
+            if isinstance(X, pd.DataFrame) and isinstance(X_cal, pd.DataFrame):
+                if "project_id" in X and "project_id" in X_cal:
+                    if X.project_id.isin(X_cal.project_id).any():
+                        raise ValueError("Calibration and training project IDs overlap.")
             validate_and_extract_inputs(X_cal)
 
         # Initialize base estimator if none provided
@@ -310,10 +317,7 @@ class ConformalIntervalPredictor(BaseEstimator, RegressorMixin):
             self.calibrate(X_c, y_c)
             return self
 
-        # Case 3: In-sample calibration (cal_size == 0.0 or tiny dataset)
-        self.estimator_.fit(X, y)
-        self.calibrate(X, y)
-        return self
+        raise ValueError("Provide separate calibration observations or a valid split.")
 
     def calibrate(
         self,

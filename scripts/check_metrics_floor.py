@@ -28,7 +28,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import sys
 from dataclasses import asdict, dataclass
@@ -197,6 +199,12 @@ def verify_serving_invariants(floor_config: dict[str, Any]) -> GateResult:
     )
 
 
+def _number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
+        raise ValueError("Required numeric measurement missing or non-finite")
+    return float(value)
+
+
 def verify_empirical_benchmark_evidence(floor_config: dict[str, Any]) -> GateResult:
     """Gate 3: Verify recorded evidence meets NLP SRS and cross-validation floors."""
     violations: List[str] = []
@@ -207,12 +215,15 @@ def verify_empirical_benchmark_evidence(floor_config: dict[str, Any]) -> GateRes
     if r09_path.exists():
         try:
             r09_data = json.loads(r09_path.read_text(encoding="utf-8"))
-            srs_floors = floor_config.get("nlp_srs_regression_floors", {})
+            srs_floors = floor_config["nlp_srs_regression_floors"]
+            if r09_data["quality_gates"]["all_gates_pass"] is not True:
+                violations.append("R09 evidence reports a failed gate")
 
-            mdape = r09_data.get("overall_metrics", {}).get("functional_size", {}).get("mdape_pct", 999.0)
-            tech_f1 = r09_data.get("overall_metrics", {}).get("tech_stack", {}).get("micro_f1", 0.0)
-            feat_rec = r09_data.get("overall_metrics", {}).get("feature_extraction", {}).get("mean_recall_pct", 0.0)
-            int_mae = r09_data.get("overall_metrics", {}).get("integration_count", {}).get("mae", 999.0)
+            metrics = r09_data["overall_metrics"]
+            mdape = _number(metrics["functional_size"]["mdape_pct"])
+            tech_f1 = _number(metrics["tech_stack"]["micro_f1"])
+            feat_rec = _number(metrics["feature_extraction"]["mean_recall_pct"])
+            int_mae = _number(metrics["integration_count"]["mae"])
 
             max_mdape = srs_floors.get("functional_size_mdape_max_pct", 20.0)
             min_f1 = srs_floors.get("tech_stack_micro_f1_min", 0.85)
@@ -226,21 +237,56 @@ def verify_empirical_benchmark_evidence(floor_config: dict[str, Any]) -> GateRes
                 "integration_mae": f"{int_mae:.2f} (floor: <= {max_int_mae})",
             }
 
-            if mdape > max_mdape:
+            if not 0 <= mdape <= max_mdape:
                 violations.append(f"R09 SRS Functional Size MdAPE {mdape:.2f}% exceeds floor {max_mdape}%")
-            if tech_f1 < min_f1:
+            if not min_f1 <= tech_f1 <= 1:
                 violations.append(f"R09 Tech Stack Micro-F1 {tech_f1:.4f} below floor {min_f1}")
-            if feat_rec < min_rec:
+            if not min_rec <= feat_rec <= 100:
                 violations.append(f"R09 Feature Recall {feat_rec:.1f}% below floor {min_rec}%")
-            if int_mae > max_int_mae:
+            if not 0 <= int_mae <= max_int_mae:
                 violations.append(f"R09 Integration MAE {int_mae:.2f} exceeds floor {max_int_mae}")
 
         except Exception as exc:
             violations.append(f"Failed parsing r09_srs_results.json: {exc}")
     else:
-        details["r09_status"] = "r09_srs_results.json not found (skipped)"
+        violations.append("Missing required evidence: r09_srs_results.json")
 
-    # 2. LOSO Baseline Results
+    # 2. The tracked RC3 report contains both the original baseline and the
+    # deployed architecture. This historical check cannot approve a candidate.
+    report_path = PROJECT_ROOT / "backend" / "ml" / "reports" / "model_report.json"
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        metadata = report["metadata"]
+        dataset = PROJECT_ROOT / "backend" / "ml" / "data" / "projects_v2.csv"
+        data_lf = dataset.read_bytes().replace(b"\r\n", b"\n")
+        if (metadata["dataset_sha256"] != hashlib.sha256(data_lf).hexdigest()
+                or floor_config["dataset"]["sha256"] != hashlib.sha256(data_lf.replace(b"\n", b"\r\n")).hexdigest()
+                or metadata["model_version"] != floor_config["contract_version"]
+                or metadata["total_records"] < floor_config["dataset"]["min_records"]):
+            violations.append("RC3 evidence does not match the pinned model and dataset")
+        loso = floor_config["loso_cross_validation_floors"]
+        for label, metrics in (("LogLinear", report["baselines_comparison"]["LogLinear"]),
+                               ("RC3", report["summary"])):
+            error = _number(metrics["macro_mdape"])
+            precision = _number(metrics["macro_pred25"])
+            details[label] = {"macro_mdape": error, "macro_pred25": precision}
+            if not 0 <= error <= loso["macro_mdape_max_pct"] or not loso["macro_pred25_min_pct"] <= precision <= 100:
+                violations.append(f"Historical {label} LOSO metrics outside registered limits")
+        for scope in ("macro", "pooled"):
+            limits = floor_config["floors"]
+            summary = report["summary"]
+            if (not 0 <= _number(summary[f"{scope}_mdape"]) <= limits[f"{scope}_mdape_max"]
+                    or not limits[f"{scope}_pred25_min"] <= _number(summary[f"{scope}_pred25"]) <= 100):
+                violations.append(f"Historical RC3 {scope} point metrics outside registered limits")
+            for level in (50, 80):
+                key = f"conformal_{level}_coverage"
+                coverage = _number(summary[f"{scope}_{key}"])
+                if not limits[f"{key}_min"] <= coverage <= 100:
+                    violations.append(f"Historical RC3 {scope} {key} outside registered limits")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        violations.append(f"Missing or invalid model_report.json evidence: {exc}")
+
+    # Preserve verification of any separately generated CP07 run as well.
     cp07_path = PROJECT_ROOT / "docs" / "evidence" / "CP07_baseline_results.json"
     if cp07_path.exists():
         try:
@@ -250,13 +296,9 @@ def verify_empirical_benchmark_evidence(floor_config: dict[str, Any]) -> GateRes
 
             # Check LogLinear or Albrecht baseline
             baselines = cp07_data.get("baselines", {})
-            ll_mdape = (
-                baselines.get("LogLinearBaseline", {})
-                .get("macro_average", {})
-                .get("mdape", 999.0)
-            )
+            ll_mdape = _number(baselines["LogLinearBaseline"]["macro_average"]["mdape"])
             details["cp07_loglinear_mdape"] = f"{ll_mdape:.1f}% (floor: <= {max_loso_mdape}%)"
-            if ll_mdape > max_loso_mdape:
+            if not 0 <= ll_mdape <= max_loso_mdape:
                 violations.append(f"CP07 LogLinear Macro MdAPE {ll_mdape:.1f}% exceeds floor {max_loso_mdape}%")
 
         except Exception as exc:
@@ -264,7 +306,7 @@ def verify_empirical_benchmark_evidence(floor_config: dict[str, Any]) -> GateRes
 
     status = "PASS" if not violations else "FAIL"
     message = (
-        "Empirical benchmarks satisfy all pre-registered evaluation floors"
+        "Historical RC3 evidence satisfies registered floors. Candidate validation is separate."
         if not violations
         else "; ".join(violations)
     )
