@@ -105,7 +105,10 @@ async def export_json(
         for key in ("inputs_json", "outputs_json"):
             if isinstance(result_dict.get(key), str):
                 result_dict[key] = json.loads(result_dict[key])
-        result_dict.get("outputs_json", {}).pop("request_digest", None)
+        outputs = result_dict.get("outputs_json")
+        if isinstance(outputs, dict):
+            # Preserve null historical outputs and avoid modifying decoded rows.
+            result_dict["outputs_json"] = {k: v for k, v in outputs.items() if k != "request_digest"}
         return JSONResponse(content=jsonable_encoder(result_dict), headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
