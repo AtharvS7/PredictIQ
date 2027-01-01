@@ -38,7 +38,8 @@ class ExtractionResult:
     strategy: str = "default"
 
     def to_dict(self) -> dict:
-        return {"value": self.value, "confidence": self.confidence}
+        return {"value": self.value, "confidence": self.confidence,
+                "strategy": self.strategy, "evidence": self.evidence[:3]}
 
 
 @dataclass

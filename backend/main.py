@@ -3,7 +3,6 @@ PredictIQ Backend — FastAPI Application Entry Point
 """
 import asyncio
 from contextlib import asynccontextmanager, suppress
-from uuid import uuid4
 
 import structlog
 from app.api.v1.actuals import router as actuals_router
@@ -15,8 +14,10 @@ from app.api.v1.documents import router as documents_router
 from app.api.v1.estimates import router as estimates_router
 from app.api.v1.export import router as export_router
 from app.api.v1.health import router as health_router
+from app.api.v1.history import router as history_router
 from app.api.v1.profile import router as profile_router
 from app.api.v1.shared import router as shared_router
+from app.api.v1.workspaces import router as workspaces_router
 
 # Load environment variables
 from app.core.config import settings
@@ -61,15 +62,17 @@ async def lifespan(app: FastAPI):
     role_worker = asyncio.create_task(reconcile_roles())
 
     try:
-        # Load ML model via ml_service
-        from app.services.ml_service import ml_service
-        is_ready = ml_service.is_ready()
-        model_info = ml_service.get_model_info()
-        logger.info("ml_model_status", ready=is_ready, mode=model_info.get("model_mode"))
+        # Manual planning remains independent of model artifacts and benchmark data.
+        if settings.RELEASE_MODE == "prediction":
+            from app.services.benchmark import load_benchmark_data
+            from app.services.ml_service import ml_service
 
-        # Load benchmark data
-        from app.services.benchmark import load_benchmark_data
-        load_benchmark_data()
+            model_info = ml_service.get_model_info()
+            load_benchmark_data()
+        else:
+            model_info = {"model_loaded": False, "model_mode": "disabled"}
+        is_ready = model_info["model_loaded"]
+        logger.info("ml_model_status", ready=is_ready, mode=model_info.get("model_mode"))
 
         # Startup diagnostics checklist
         logger.info("startup_checklist",
@@ -97,7 +100,13 @@ app = FastAPI(
 # Rate limiting — prevents API abuse
 app.add_middleware(SlowAPIMiddleware)
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+def handle_rate_limit(request: Request, exc: Exception) -> Response:
+    if not isinstance(exc, RateLimitExceeded):
+        raise exc
+    return _rate_limit_exceeded_handler(request, exc)
+
+
+app.add_exception_handler(RateLimitExceeded, handle_rate_limit)
 
 # CORS middleware — restrict to needed methods and headers only (S7)
 app.add_middleware(
@@ -114,40 +123,14 @@ app.add_middleware(
 
 app.add_middleware(BodyLimitMiddleware)
 
-# Security headers middleware — OWASP best practices (S8)
-@app.middleware("http")
-async def add_security_headers(request: Request, call_next) -> Response:
-    """Add security headers to every response."""
-    response = await call_next(request)
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    # Share URLs contain bearer credentials. Protect error responses as well as
-    # successful reads; endpoint headers are discarded on HTTPException.
-    if request.url.path.startswith("/api/v1/shared/"):
-        response.headers["Cache-Control"] = "no-store"
-    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
-    return response
-
-
-# Request ID middleware — adds X-Request-ID to every response
-@app.middleware("http")
-async def add_request_id(request: Request, call_next) -> Response:
-    """Attach a unique request ID to every response header."""
-    request_id = str(uuid4())
-    request.state.request_id = request_id
-    response = await call_next(request)
-    response.headers["X-Request-ID"] = request_id
-    return response
-
-
-# Audit logging middleware — logs every API call for SOC 2 compliance (S6)
+# Emit standard headers and a privacy-safe audit event in one ASGI layer.
 app.add_middleware(AuditLogMiddleware)
 
 
 # Register API routers
 app.include_router(health_router, prefix="/api/v1", tags=["Health"])
+app.include_router(history_router, prefix="/api/v1", tags=["History and outcomes"])
+app.include_router(workspaces_router, prefix="/api/v1", tags=["Workspaces"])
 app.include_router(actuals_router, prefix="/api/v1", tags=["Actuals"])
 app.include_router(budgets_router, prefix="/api/v1", tags=["Manual budgets"])
 app.include_router(documents_router, prefix="/api/v1", tags=["Documents"])

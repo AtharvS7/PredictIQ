@@ -17,17 +17,17 @@ def saved_budget(row):
                        totals=calculate_budget(inputs))
 
 
-@router.post("/budgets", response_model=SavedBudget, status_code=201)
+@router.post("/budgets", response_model=SavedBudget, status_code=201, response_model_exclude_none=True)
 async def create_budget(body: BudgetRequest, user: CurrentUser = Depends(require_role("editor"))):
     pool = await get_db()
     row = await pool.fetchrow(
         "INSERT INTO budgets(user_id, inputs_json) VALUES($1, $2::jsonb) RETURNING *",
-        user.id, body.model_dump_json(),
+        user.id, body.model_dump_json(exclude_none=True),
     )
     return saved_budget(row)
 
 
-@router.get("/budgets", response_model=list[SavedBudget])
+@router.get("/budgets", response_model=list[SavedBudget], response_model_exclude_none=True)
 async def list_budgets(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
                        user: CurrentUser = Depends(get_current_user)):
     pool = await get_db()
@@ -38,7 +38,7 @@ async def list_budgets(limit: int = Query(20, ge=1, le=100), offset: int = Query
     return [saved_budget(row) for row in rows]
 
 
-@router.get("/budgets/{budget_id}", response_model=SavedBudget)
+@router.get("/budgets/{budget_id}", response_model=SavedBudget, response_model_exclude_none=True)
 async def get_budget(budget_id: UUID, user: CurrentUser = Depends(get_current_user)):
     pool = await get_db()
     row = await pool.fetchrow("SELECT * FROM budgets WHERE id=$1 AND user_id=$2", budget_id, user.id)

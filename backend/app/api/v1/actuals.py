@@ -27,6 +27,20 @@ router = APIRouter()
 logger = structlog.get_logger()
 
 
+def _response(row) -> ActualResponse:
+    data = dict(row)
+    if isinstance(data.get("delivery"), str):
+        data["delivery"] = json.loads(data["delivery"])
+    return ActualResponse.model_validate(data)
+
+
+def _csv_cell(value):
+    """Neutralize spreadsheet formulas while preserving raw JSON values."""
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def _sanitize_notes(value: str | None, max_length: int = 5000) -> str | None:
     """Sanitize user-supplied delivery notes."""
     if not value:
@@ -44,7 +58,7 @@ def _extract_inputs_metadata(inputs_data: dict | str | None) -> tuple[str | None
     if isinstance(inputs_data, str):
         try:
             inputs_data = json.loads(inputs_data)
-        except Exception:
+        except json.JSONDecodeError:
             return None, None, None
     if not isinstance(inputs_data, dict):
         return None, None, None
@@ -76,6 +90,7 @@ async def create_estimate_actual(
 ):
     """
     Submit delivered actuals for a completed project estimate.
+    The latest submission supersedes earlier versions. Only the owner can opt in.
     Verifies that the caller owns the estimate or possesses the admin role.
     Records explicit user consent for retraining use.
     """
@@ -93,6 +108,8 @@ async def create_estimate_actual(
             detail="Not authorized to submit actuals for this estimate",
         )
 
+    # Admins may report outcomes on behalf of a client, but cannot grant the client's consent.
+    consent = body.consent_for_training and est["user_id"] == user.id
     sanitized_notes = _sanitize_notes(body.notes)
 
     row = await pool.fetchrow(
@@ -106,12 +123,14 @@ async def create_estimate_actual(
             functional_size_delivered,
             notes,
             consent_for_training,
-            created_by_user_id
+            created_by_user_id,
+            delivery,
+            consent_updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
         RETURNING id, estimate_id, actual_effort_hours, actual_cost_usd,
                   actual_duration_months, team_size, functional_size_delivered,
-                  notes, consent_for_training, created_at, created_by_user_id
+                  notes, consent_for_training, created_at, created_by_user_id, delivery, consent_updated_at
         """,
         estimate_id,
         body.actual_effort_hours,
@@ -120,8 +139,9 @@ async def create_estimate_actual(
         body.team_size,
         body.functional_size_delivered,
         sanitized_notes,
-        body.consent_for_training,
+        consent,
         user.id,
+        body.delivery.model_dump_json() if body.delivery else None,
     )
 
     if not row:
@@ -135,11 +155,11 @@ async def create_estimate_actual(
         "estimate_actual_recorded",
         actual_id=str(row["id"]),
         estimate_id=str(estimate_id),
-        consent=body.consent_for_training,
+        consent=consent,
         user_id=user.id,
     )
 
-    return ActualResponse.model_validate(dict(row))
+    return _response(row)
 
 
 @router.get(
@@ -173,15 +193,40 @@ async def get_estimate_actuals(
         """
         SELECT id, estimate_id, actual_effort_hours, actual_cost_usd,
                actual_duration_months, team_size, functional_size_delivered,
-               notes, consent_for_training, created_at, created_by_user_id
+               notes, consent_for_training, created_at, created_by_user_id, delivery, consent_updated_at
         FROM estimate_actuals
         WHERE estimate_id = $1
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         """,
         estimate_id,
     )
 
-    return [ActualResponse.model_validate(dict(r)) for r in rows]
+    return [_response(r) for r in rows]
+
+
+@router.delete("/estimates/{estimate_id}/actuals/consent", status_code=204)
+async def withdraw_actuals(estimate_id: UUID, user: CurrentUser = Depends(get_current_user)):
+    """Withdraw all versions, including after estimate deletion or role downgrade."""
+    pool = await get_db()
+    result = await pool.execute(
+        """UPDATE estimate_actuals a SET consent_for_training=FALSE, consent_updated_at=NOW()
+           FROM estimates e WHERE e.id=a.estimate_id AND e.id=$1 AND e.user_id=$2""",
+        estimate_id, user.id,
+    )
+    if result == "UPDATE 0":
+        raise HTTPException(404, "Actuals not found")
+
+
+@router.delete("/estimates/{estimate_id}/actuals", status_code=204)
+async def delete_actuals(estimate_id: UUID, user: CurrentUser = Depends(require_role("editor"))):
+    """Erase all revisions together so a past revision can never re-enter calibration."""
+    pool = await get_db()
+    result = await pool.execute(
+        """DELETE FROM estimate_actuals a USING estimates e
+           WHERE e.id=a.estimate_id AND e.id=$1 AND e.user_id=$2""", estimate_id, user.id,
+    )
+    if result == "DELETE 0":
+        raise HTTPException(404, "Actuals not found")
 
 
 @router.get(
@@ -199,13 +244,18 @@ async def export_consented_actuals(
     pool = await get_db()
     rows = await pool.fetch(
         """
-        SELECT ea.id, ea.estimate_id, ea.actual_effort_hours, ea.actual_cost_usd,
+        SELECT ea.id, ea.actual_effort_hours,
                ea.actual_duration_months, ea.team_size, ea.functional_size_delivered,
-               ea.notes, ea.created_at, e.inputs_json
-        FROM estimate_actuals ea
-        LEFT JOIN estimates e ON ea.estimate_id = e.id
+               NULL::text AS notes, (ea.delivery->>'completed_at')::date AS created_at,
+               jsonb_build_object('project_type', e.inputs_json->'project_type',
+                                  'platform', e.inputs_json->'platform',
+                                  'tech_stack', e.inputs_json->'tech_stack') AS inputs_json
+        FROM current_actuals ea
+        JOIN estimates e ON ea.estimate_id = e.id
         WHERE ea.consent_for_training = TRUE
-        ORDER BY ea.created_at ASC
+          AND e.status='complete' AND e.user_id=ea.created_by_user_id
+          AND ea.functional_size_delivered > 0
+        ORDER BY ea.created_at, ea.id
         """
     )
 
@@ -257,12 +307,13 @@ async def export_consented_actuals(
         writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
         writer.writeheader()
         for item in export_items:
-            writer.writerow(item.model_dump())
+            writer.writerow({key: _csv_cell(value) for key, value in item.model_dump().items()})
 
         return Response(
             content=output.getvalue(),
             media_type="text/csv",
-            headers={"Content-Disposition": 'attachment; filename="consented_actuals.csv"'},
+            headers={"Content-Disposition": 'attachment; filename="consented_actuals.csv"', "Cache-Control": "no-store"},
         )
 
-    return JSONResponse(content=jsonable_encoder([item.model_dump() for item in export_items]))
+    return JSONResponse(content=jsonable_encoder([item.model_dump() for item in export_items]),
+                        headers={"Cache-Control": "no-store"})

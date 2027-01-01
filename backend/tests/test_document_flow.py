@@ -49,6 +49,34 @@ def upload(client, text):
     return response.json()["id"]
 
 
+def test_meeting_note_requires_manual_size(flow, monkeypatch):
+    from fastapi import HTTPException
+    client, _, _, _ = flow
+    doc_id = upload(client, "We met on Wednesday to discuss the venue for lunch next week.")
+    run = AsyncMock(side_effect=HTTPException(503, "Stop before prediction"))
+    monkeypatch.setattr(estimates.estimate_service, "run_estimation", run)
+    body = {"document_id": doc_id}
+    assert client.post("/estimates/analyze", json=body).status_code == 422
+    assert client.post("/estimates/analyze", json=dict(body, reviewed=True)).status_code == 422
+    run.assert_not_called()
+    assert client.post("/estimates/analyze", json=dict(body, size_fp=100, size_source="user")).status_code == 503
+    assert run.call_args.kwargs["size_fp"] == 100
+
+
+def test_scope_evidence_and_conflict():
+    from app.services.scope_review import review_scope
+    raw = ("The client shall sign in. The client shall sign in. The client must not sign in. "
+           "The response time should be fast.")
+    scope = review_scope(raw, {"team": {"evidence": ["client"]}, "size_fp": {"coverage_flag": "ok"}})
+    span = scope["evidence"]["team"]["spans"][0]
+    assert raw[span["start"]:span["end"]] == "client"
+    items = scope["requirements"]
+    assert items[1]["flags"] == ["duplicate"]
+    assert items[2]["flags"] == ["possible_conflict"]
+    assert items[3]["kind"] == "quality" and "ambiguous" in items[3]["flags"]
+    assert scope["needs_review"]
+
+
 def test_upload_extract_analyze_uses_document_values(flow, sample_document_text, monkeypatch):
     client, rows, _, _ = flow
     doc_id = upload(client, sample_document_text)

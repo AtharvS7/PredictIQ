@@ -48,9 +48,9 @@ def probe(base, route, timeout):
                 if mode == 'manual_budget':
                     capabilities = body.get('capabilities', {})
                     healthy = (services.get('database') == 'connected' and services.get('firebase') == 'initialized'
-                               and services.get('ml_model') in {'ready', 'not_loaded'}
+                               and services.get('ml_model') == 'not_loaded'
                                and capabilities.get('manual_budget') is True
-                               and capabilities.get('automatic_prediction') is (services.get('ml_model') == 'ready'))
+                               and capabilities.get('automatic_prediction') is False)
                 else:
                     healthy = mode == 'prediction' and services == {'database': 'connected', 'ml_model': 'ready', 'firebase': 'initialized'}
     except urllib.error.HTTPError as error:

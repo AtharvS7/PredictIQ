@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"^[^\x00]+$")]
 Hours = Annotated[Decimal, Field(ge=0, le=100000, max_digits=8, decimal_places=2)]
 Rate = Annotated[Decimal, Field(ge=0, le=10000, max_digits=7, decimal_places=2)]
 
@@ -14,6 +14,7 @@ Rate = Annotated[Decimal, Field(ge=0, le=10000, max_digits=7, decimal_places=2)]
 class BudgetTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: Name
+    role: Name | None = None
     low_hours: Hours
     likely_hours: Hours
     high_hours: Hours

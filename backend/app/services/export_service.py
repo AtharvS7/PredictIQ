@@ -5,6 +5,7 @@ Supports multi-currency output with live exchange rates.
 """
 import io
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 
 import structlog
@@ -35,20 +36,28 @@ LIGHT_BG = colors.HexColor("#F8FAFC")
 
 # Currency symbols for PDF display
 CURRENCY_SYMBOLS: dict[str, str] = {
-    "USD": "$", "INR": "₹", "EUR": "€", "GBP": "£",
+    "USD": "$", "INR": "INR ", "EUR": "€", "GBP": "£",
     "AED": "AED ", "SGD": "S$", "CAD": "CA$", "AUD": "A$",
     "JPY": "¥", "CHF": "Fr ", "CNY": "¥", "HKD": "HK$",
-    "KRW": "₩", "BRL": "R$", "MXN": "$", "NZD": "NZ$",
+    "KRW": "KRW ", "BRL": "R$", "MXN": "$", "NZD": "NZ$",
     "SEK": "kr ", "NOK": "kr ", "DKK": "kr ", "ZAR": "R",
 }
 
 
 def _format_currency(
-    amount: float,
+    amount: float | Decimal,
     currency_code: str,
     symbol: str,
 ) -> str:
     """Format an amount for PDF display, using Indian numbering for INR."""
+    if currency_code == "INR" and symbol == "INR ":
+        whole, fraction = f"{amount:.2f}".split(".")
+        groups = [whole[-3:]]
+        prefix = whole[:-3]
+        while prefix:
+            groups.insert(0, prefix[-2:])
+            prefix = prefix[:-2]
+        return symbol + ",".join(groups) + "." + fraction
     if currency_code == "INR":
         if amount >= 10_000_000:
             return f"{symbol}{amount / 10_000_000:.2f}Cr"
@@ -63,7 +72,7 @@ def _format_currency(
         # No decimals for these currencies
         return f"{symbol}{amount:,.0f}"
     else:
-        return f"{symbol}{amount:,.0f}"
+        return f"{symbol}{amount:,.2f}" if amount % 1 else f"{symbol}{amount:,.0f}"
 
 
 def generate_pdf_report(
@@ -96,9 +105,11 @@ def generate_pdf_report(
     symbol = CURRENCY_SYMBOLS.get(currency_code.upper(), currency_code + " ")
     cc = currency_code.upper()
 
-    def convert(usd_amount: float) -> float:
+    unit = Decimal("1") if cc in {"JPY", "KRW", "VND", "IDR"} else Decimal("0.01")
+
+    def convert(usd_amount) -> Decimal:
         """Convert a USD amount to the target currency."""
-        return usd_amount * exchange_rate
+        return (Decimal(str(usd_amount)) * Decimal(str(exchange_rate))).quantize(unit, rounding=ROUND_HALF_UP)
 
     def fmt(usd_amount: float) -> str:
         """Convert and format a USD amount in the target currency."""
@@ -150,7 +161,7 @@ def generate_pdf_report(
     ))
 
     # Meta info
-    hourly_rate_display = fmt(inputs.get("hourly_rate_usd", 75))
+    hourly_rate_display = fmt(inputs["hourly_rate_usd"]) if inputs.get("hourly_rate_usd") is not None else "Unknown"
     meta_data = [
         ["Generated:", datetime.now().strftime("%B %d, %Y at %I:%M %p")],
         ["Currency:", f"{cc} ({symbol.strip()})"],
@@ -159,10 +170,16 @@ def generate_pdf_report(
         ["Complexity:", inputs.get("complexity", "N/A")],
         ["Methodology:", inputs.get("methodology", "N/A")],
         ["Team Size:", str(inputs.get("team_size", "N/A"))],
-        ["Duration:", f"{inputs.get('duration_months', 'N/A')} months"],
+        ["Planned duration:", f"{inputs.get('duration_months', 'N/A')} months"],
         ["Hourly Rate:", f"{hourly_rate_display}/hr"],
     ]
-    meta_table = Table(meta_data, colWidths=[3 * cm, 12 * cm])
+    meta_data.append(["Size source:", inputs.get("size_source") or "Unknown"])
+    meta_data.append(["Model:", estimate.get("model_version") or "Unknown"])
+    meta_data.append(["Data quality:", outputs.get("data_quality_tier") or "Unknown"])
+    bounds = inputs.get("size_uncertainty") or (outputs.get("size") or {}).get("uncertainty")
+    if bounds:
+        meta_data.append(["Size range:", f"{bounds.get('p10')} to {bounds.get('p90')} FP"])
+    meta_table = Table(meta_data, colWidths=[4 * cm, 12 * cm])
     meta_table.setStyle(TableStyle([
         ("TEXTCOLOR", (0, 0), (0, -1), BRAND_GRAY),
         ("TEXTCOLOR", (1, 0), (1, -1), BRAND_DARK),
@@ -185,9 +202,9 @@ def generate_pdf_report(
         ],
         [
             "Effort (hrs)",
-            f"{outputs.get('effort_min_hours', 0):,.0f}",
-            f"{outputs.get('effort_likely_hours', 0):,.0f}",
-            f"{outputs.get('effort_max_hours', 0):,.0f}",
+            f"{outputs.get('effort_min_hours', 0):,.1f}",
+            f"{outputs.get('effort_likely_hours', 0):,.1f}",
+            f"{outputs.get('effort_max_hours', 0):,.1f}",
         ],
         [
             "Timeline (wks)",
@@ -212,9 +229,22 @@ def generate_pdf_report(
     elements.append(cost_table)
     elements.append(Spacer(1, 10))
 
-    conf_pct = outputs.get("confidence_pct", 0)
+    capacity = outputs.get("capacity")
+    if capacity:
+        elements.append(Paragraph(
+            f"Capacity: {capacity['available_hours']:,.2f} hours. "
+            f"Central shortfall: {capacity['shortfall_hours']:,.2f} hours. "
+            f"Minimum staff: {capacity['minimum_team']}. "
+            f"Upper shortfall {capacity.get('upper_shortfall_hours', 0):,.2f} hours. "
+            f"Utilisation {capacity.get('utilisation_pct', 100):g}%. "
+            "Ideal parallel delivery excludes dependencies and staffing bottlenecks.",
+            styles["Normal"],
+        ))
+    nominal = outputs.get("nominal_interval_coverage")
+    label = (f"Nominal interval target {nominal:.0%}. Individual accuracy varies."
+             if nominal is not None else f"Legacy heuristic confidence {outputs.get('confidence_pct', 0):.0f}%")
     elements.append(Paragraph(
-        f"<b>Heuristic confidence (not a calibrated probability):</b> {conf_pct:.0f}% | "
+        f"<b>{label}</b> | "
         f"<b>Risk Score:</b> {outputs.get('risk_score', 0):.0f}/100 "
         f"({outputs.get('risk_level', 'N/A')})",
         body_style,
@@ -225,11 +255,16 @@ def generate_pdf_report(
 
     phase_header = ["Phase", "Effort (hrs)", f"Cost ({cc})", "Duration (wks)", "% of Total"]
     phase_rows = [phase_header]
+    running = previous = Decimal(0)
     for phase in outputs.get("phase_breakdown", []):
+        running += Decimal(str(phase.get("cost_usd", 0)))
+        converted = convert(running)
+        phase_amount = converted - previous
+        previous = converted
         phase_rows.append([
             phase.get("phase", ""),
-            f"{phase.get('effort_hours', 0):,.0f}",
-            fmt(phase.get("cost_usd", 0)),
+            f"{phase.get('effort_hours', 0):,.1f}",
+            _format_currency(phase_amount, cc, symbol),
             f"{phase.get('duration_weeks', 0):.1f}",
             f"{phase.get('pct_of_total', 0):.0f}%",
         ])
@@ -270,7 +305,9 @@ def generate_pdf_report(
         elements.append(Spacer(1, 4))
 
     # ── Benchmark & Insights ────────────────────────────────
-    if outputs.get("benchmark_comparison"):
+    for warning in outputs.get("ood_flags") or []:
+        elements.append(Paragraph(escape(str(warning)), body_style))
+    if cc == "USD" and outputs.get("benchmark_comparison"):
         elements.append(Paragraph("Benchmark Comparison", heading_style))
         elements.append(Paragraph(escape(str(outputs["benchmark_comparison"])), body_style))
 
@@ -279,6 +316,7 @@ def generate_pdf_report(
         elements.append(Paragraph(escape(str(outputs["model_explanation"])), body_style))
 
     # ── Exchange Rate Note ──────────────────────────────────
+    fx = estimate.get("fx", {})
     if cc != "USD":
         elements.append(Spacer(1, 16))
         rate_note_style = ParagraphStyle(
@@ -287,7 +325,9 @@ def generate_pdf_report(
         )
         elements.append(Paragraph(
             f"Exchange rate used: 1 USD = {exchange_rate:.4f} {cc} "
-            f"(Rate fetched on {datetime.now().strftime('%B %d, %Y')})",
+            f"{escape(str(fx.get('source', 'unspecified')))} | "
+            f"{escape(str(fx.get('last_fetch_date', 'date unavailable')))} | "
+            f"{'fresh at capture' if fx.get('is_fresh') else 'stale or fallback rate'}",
             rate_note_style,
         ))
 

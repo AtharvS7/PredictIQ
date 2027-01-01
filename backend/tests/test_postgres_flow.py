@@ -84,9 +84,15 @@ def test_real_document_to_persisted_result(tmp_path, monkeypatch, sample_documen
         assert client.post(f"/shared/{token}", json={"password": "wrong"}).status_code == 401
         public = client.post(f"/shared/{token}", json={"password": "test-password"})
         assert public.status_code == 200, public.text
-        assert public.json()["inputs"] == result["inputs"]
+        assert result["inputs"]["extraction"]["fields"]
+        assert public.json()["inputs"] == {k: v for k, v in result["inputs"].items() if k != "extraction"}
+        assert "snapshot" not in public.json()["outputs"]
+        assert "org_calibration" not in public.json()["outputs"]
+        assert public.json()["fx"] == result["outputs"]["snapshot"]["fx"]
+        for key in ("cost_likely_usd", "effort_likely_hours", "size", "capacity", "risk_score"):
+            assert public.json()["outputs"][key] == result["outputs"][key]
         assert public.headers["cache-control"] == "no-store"
-        assert set(public.json()) == {"project_name", "version", "created_at", "inputs", "outputs"}
+        assert set(public.json()) == {"project_name", "version", "created_at", "inputs", "outputs", "fx"}
         assert client.get("/shared/invalid-token").status_code == 404
         async def expire():
             await database._pool.execute("UPDATE share_links SET expires_at=NOW()-INTERVAL '1 second' WHERE token=$1", token)

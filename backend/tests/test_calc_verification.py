@@ -128,8 +128,13 @@ class TestCostConsistencyAndRounding:
         costs = calculate_cost_v2(effort_dict, hourly_rate=rate, currency="USD")
 
         for q in ["p10", "p25", "p50", "p75", "p90"]:
-            expected = round(effort_dict[q] * rate, 2)
+            # Independent integer arithmetic: hundredths of an hour times cents
+            # per hour gives hundredths of a cent. Round a tie upwards once.
+            hundredths = round(effort_dict[q] * 100) * round(rate * 100)
+            expected = ((hundredths + 50) // 100) / 100
             assert costs[q] == expected, f"Cost for {q} mismatch at rate {rate}: got {costs[q]}, expected {expected}"
+        if rate == 125.50:
+            assert costs["p50"] == 228504.13
 
     def test_cost_calculation_legacy_parity(self):
         """calculate_cost function must produce consistent 2-decimal rounded cost."""

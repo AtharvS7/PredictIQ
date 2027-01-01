@@ -4,6 +4,7 @@ Routes delegate to EstimateService for business logic (T3.2).
 All database access via asyncpg (Neon PostgreSQL).
 """
 import csv
+import hashlib
 import html
 import io
 import math
@@ -14,6 +15,7 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 
+from app.api.v1 import connectors, proposals
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.rate_limit import limiter
@@ -31,15 +33,20 @@ from app.models.estimate import (
 from app.schemas.bulk_import import (
     BulkImportResponse,
     BulkImportRowError,
+    BulkProjectItem,
     CalibrationPreviewSummary,
 )
 from app.services.background_tasks import log_estimation_analytics
 from app.services.document_analysis import parse_stored_document
 from app.services.estimate_service import estimate_service
+from app.services.history import HISTORY_LIMIT, calibration_history
+from app.services.ml_service import ml_service, require_prediction_mode
 from app.services.nlp_extractor import nlp_extractor
-from app.services.org_calibration import OrgCalibrationService
+from app.services.scope_review import review_scope
 
 router = APIRouter()
+router.include_router(connectors.router)
+router.include_router(proposals.router)
 logger = structlog.get_logger()
 
 
@@ -70,6 +77,7 @@ async def analyze_estimate(
     4. Apply user overrides
     5. Delegate to EstimateService for ML + DB
     """
+    require_prediction_mode()
     try:
         pool = await get_db()
 
@@ -147,25 +155,47 @@ async def analyze_estimate(
 
         size_fp = getattr(overrides, "size_fp", None) or getattr(request, "size_fp", None)
         size_source = getattr(overrides, "size_source", None) or getattr(request, "size_source", None)
-        size_uncertainty = getattr(overrides, "size_uncertainty", None) or getattr(request, "size_uncertainty", None)
+        size_uncertainty = overrides.size_uncertainty if overrides.size_uncertainty is not None else request.size_uncertainty
+        for field in ("size_fp", "size_source", "size_uncertainty"):
+            value = getattr(overrides, field)
+            if value is not None and getattr(request, field) not in (None, value):
+                raise HTTPException(422, "Conflicting size inputs")
 
-        if size_fp is None and "size_fp" in extracted:
-            size_data = extracted["size_fp"]
-            if isinstance(size_data, dict):
-                size_fp = size_data.get("value")
-                if size_source is None:
-                    size_source = size_data.get("source", "nlp")
-                if size_uncertainty is None and "uncertainty" in size_data:
-                    size_uncertainty = size_data["uncertainty"]
-            elif isinstance(size_data, (int, float)):
-                size_fp = float(size_data)
-                if size_source is None:
-                    size_source = "nlp"
+        sizing = extracted.get("size_fp")
+        flag = sizing.get("coverage_flag") if isinstance(sizing, dict) else None
+        manual = size_fp is not None and (size_source in {"user", "verified"} or
+                                           (request.reviewed and size_source is None))
+        if not manual and (not sizing or flag == "no_requirements_found"):
+            raise HTTPException(422, "No requirements detected. Supply a reviewed manual size.")
+        review = review_scope(parse_result.get("raw_text", ""), extracted)
+        if not manual and review["needs_review"] and not request.reviewed:
+            raise HTTPException(422, "Review the detected scope before estimating")
+        if size_fp is None:
+            if size_source in {"user", "verified"}:
+                raise HTTPException(422, "An explicit size is required for this source")
+            if overrides.feature_count is None and overrides.integration_count is None:
+                size_fp = sizing.get("value") if isinstance(sizing, dict) else sizing
+                size_source = "nlp"
+                if size_uncertainty is None and isinstance(sizing, dict):
+                    size_uncertainty = sizing.get("uncertainty")
+        elif size_source == "nlp" and (not isinstance(sizing, dict) or size_fp != sizing.get("value")):
+            raise HTTPException(422, "Corrected size must be marked as user supplied")
 
         # Step 5: Delegate to service
         result = await estimate_service.run_estimation(
             user_id=user.id,
+            workspace_id=request.workspace_id,
+            utilisation_pct=request.utilisation_pct,
+            currency=request.currency,
+            request_id=request.request_id,
+            request_digest=hashlib.sha256(request.model_dump_json().encode()).hexdigest(),
             document_id=str(request.document_id),
+            extraction={
+                "version": "rules-v1", "reviewed": request.reviewed,
+                "fields": {k: v.get("value") for k, v in extracted.items() if isinstance(v, dict)},
+                "coverage_flag": flag,
+                "overrides": overrides.model_dump(exclude_none=True),
+            },
             project_name=project_name,
             project_type=project_type,
             team_size=team_size,
@@ -210,9 +240,17 @@ async def manual_estimate(
     user: CurrentUser = Depends(require_role("editor")),
 ):
     """Create an estimate from manually entered parameters (no document upload)."""
+    require_prediction_mode()
+    if request.size_source == "nlp":
+        raise HTTPException(422, "Use document analysis for extracted sizes")
     try:
         result = await estimate_service.run_estimation(
             user_id=user.id,
+            workspace_id=request.workspace_id,
+            utilisation_pct=request.utilisation_pct,
+            currency=request.currency,
+            request_id=request.request_id,
+            request_digest=hashlib.sha256(request.model_dump_json().encode()).hexdigest(),
             document_id=None,
             project_name=_sanitize_text(request.project_name),
             project_type=request.project_type,
@@ -356,8 +394,14 @@ async def create_share_link(
 async def bulk_import_projects(
     request: Request,
     user: CurrentUser = Depends(require_role("editor")),
+    workspace_id: UUID | None = None,
 ):
-    """Import historical completed projects from CSV or JSON to calibrate organization estimates."""
+    """Preview a batch ordered oldest first, including any eligible earlier history.
+
+    Pass workspace_id as a query parameter for team history. Confirmation is a
+    separate operation. Concurrent edits or consent withdrawals can change the fit.
+    """
+    require_prediction_mode()
     content_type = request.headers.get("content-type", "")
     items_to_process: list[dict] = []
 
@@ -365,9 +409,11 @@ async def bulk_import_projects(
         try:
             body = await request.json()
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+            raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
 
         if isinstance(body, dict):
+            if body.get("workspace_id") is not None and body["workspace_id"] != str(workspace_id):
+                raise HTTPException(422, "Provide the same workspace_id in the query and body")
             items_to_process = body.get("projects", [])
         elif isinstance(body, list):
             items_to_process = body
@@ -376,16 +422,18 @@ async def bulk_import_projects(
 
     elif "multipart/form-data" in content_type or "text/csv" in content_type:
         try:
-            form = await request.form()
-            upload = form.get("file")
-            if upload is None or isinstance(upload, str) or not hasattr(upload, "read"):
-                raise HTTPException(status_code=400, detail="Missing or invalid 'file' in multipart form data")
-
-            file_bytes = await upload.read()
+            if "text/csv" in content_type:
+                file_bytes = await request.body()
+            else:
+                async with request.form() as form:
+                    upload = form.get("file")
+                    if upload is None or isinstance(upload, str) or not hasattr(upload, "read"):
+                        raise HTTPException(400, "Missing file")
+                    file_bytes = await upload.read(10 * 1024 * 1024 + 1)
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Failed to read file: {exc}") from exc
+            raise HTTPException(status_code=400, detail="Failed to read file") from exc
 
         if len(file_bytes) == 0:
             raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes)")
@@ -411,20 +459,33 @@ async def bulk_import_projects(
         elif ";" in first_line:
             delimiter = ";"
 
-        reader = csv.DictReader(io.StringIO(decoded_text), delimiter=delimiter)
-        for row in reader:
-            normalized_row = {k.strip().lower(): v.strip() for k, v in row.items() if k}
-            items_to_process.append(normalized_row)
+        reader = csv.DictReader(io.StringIO(decoded_text), delimiter=delimiter, strict=True)
+        try:
+            headers = [name.strip().lower() for name in (reader.fieldnames or [])]
+            if "" in headers or len(set(headers)) != len(headers):
+                raise HTTPException(422, "CSV headings must be nonempty and unique")
+            for row in reader:
+                if None in row or len(items_to_process) >= 1000:
+                    raise HTTPException(422, "Unexpected columns or more than 1000 records")
+                items_to_process.append({k.strip().lower(): (v or "").strip() for k, v in row.items() if k})
+        except csv.Error as exc:
+            raise HTTPException(422, "Malformed CSV") from exc
     else:
         raise HTTPException(status_code=400, detail="Unsupported Content-Type. Must be application/json or multipart/form-data")
 
+    if not isinstance(items_to_process, list) or len(items_to_process) > 1000:
+        raise HTTPException(422, "Expected a list of at most 1000 projects")
     if not items_to_process:
         raise HTTPException(status_code=400, detail="Empty import payload: no records found")
 
     valid_records: list[dict] = []
+    project_keys: set[str] = set()
     errors: list[BulkImportRowError] = []
 
     for idx, item in enumerate(items_to_process, start=1):
+        if not isinstance(item, dict):
+            errors.append(BulkImportRowError(row_index=idx, reason="Expected a project object"))
+            continue
         # Extract project name
         name = item.get("project_name") or item.get("name") or item.get("project") or f"Project_{idx}"
         name = str(name).strip()
@@ -433,7 +494,7 @@ async def bulk_import_projects(
         size_raw = item.get("size_fp") or item.get("size") or item.get("fp") or item.get("functional_size")
         try:
             size_val = float(size_raw) if size_raw is not None else 0.0
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             errors.append(BulkImportRowError(row_index=idx, project_name=name, reason="Invalid size_fp: must be a positive number"))
             continue
 
@@ -445,7 +506,7 @@ async def bulk_import_projects(
         effort_raw = item.get("actual_hours") or item.get("effort_hours") or item.get("effort") or item.get("hours") or item.get("actuals")
         try:
             effort_val = float(effort_raw) if effort_raw is not None else 0.0
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             errors.append(BulkImportRowError(row_index=idx, project_name=name, reason="Invalid actual_hours: must be a positive number"))
             continue
 
@@ -453,20 +514,36 @@ async def bulk_import_projects(
             errors.append(BulkImportRowError(row_index=idx, project_name=name, reason="Invalid actual_hours: must be > 0.0"))
             continue
 
-        valid_records.append({
+        record = {
             "project_name": name,
             "size_fp": size_val,
             "actual_hours": effort_val,
             "platform": item.get("platform"),
             "tech_stack": item.get("tech_stack") or item.get("language"),
             "dev_type": item.get("dev_type"),
-            "completed_at": item.get("completed_at"),
+            "completed_at": item.get("completed_at") or None,
             "notes": item.get("notes"),
-        })
+        }
+        try:
+            if isinstance(size_raw, bool) or isinstance(effort_raw, bool):
+                raise TypeError
+            project = BulkProjectItem.model_validate(record)
+            key = project.project_key()
+            if key in project_keys:
+                errors.append(BulkImportRowError(row_index=idx, reason="Duplicate project name and completion date"))
+                continue
+            project_keys.add(key)
+            valid_records.append(project.model_dump(mode="json"))
+        except (TypeError, ValueError):
+            errors.append(BulkImportRowError(row_index=idx, reason="Invalid project data or measurement limits"))
 
-    # Run Empirical Bayes Calibration
-    cal_service = OrgCalibrationService()
-    cal_preview = cal_service.calibrate(valid_records)
+    # New submissions supersede older history in the same order as the confirmed rows.
+    prior = await calibration_history(await get_db(), user.id, workspace_id, incoming=len(valid_records))
+    proposed = list(reversed(valid_records[-HISTORY_LIMIT:]))
+    proposed.extend({"size_fp": row["functional_size_delivered"], "actual_hours": row["actual_effort_hours"]}
+                    for row in prior)
+    cal_service = ml_service.calibration_service()
+    cal_preview = cal_service.calibrate(proposed)
 
     preview_summary = CalibrationPreviewSummary(
         k_projects=cal_preview.k_projects,
@@ -484,7 +561,10 @@ async def bulk_import_projects(
 
     return BulkImportResponse(
         total_submitted=len(items_to_process),
+        workspace_id=workspace_id,
+        history_limit=HISTORY_LIMIT,
         valid_count=len(valid_records),
+        valid_records=valid_records,
         error_count=len(errors),
         errors=errors,
         calibration_preview=preview_summary,
@@ -497,19 +577,22 @@ async def preview_calibration(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Compute Empirical Bayes calibration preview on submitted project records."""
+    require_prediction_mode()
     try:
         body = await request.json()
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
 
-    projects: list[dict] = []
-    if isinstance(body, dict):
-        projects = body.get("projects", [])
-    elif isinstance(body, list):
-        projects = body
+    projects = body.get("projects") if isinstance(body, dict) else body
 
-    cal_service = OrgCalibrationService()
-    cal_preview = cal_service.calibrate(projects)
+    cal_service = ml_service.calibration_service()
+    if not isinstance(projects, list) or len(projects) > 1000 or not all(isinstance(p, dict) for p in projects):
+        raise HTTPException(422, "Expected a list of at most 1000 projects")
+    try:
+        validated = [BulkProjectItem.model_validate({"project_name": "Preview", **p}).model_dump(mode="json") for p in projects]
+        cal_preview = cal_service.calibrate(validated)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid project measurements") from exc
 
     return CalibrationPreviewSummary(
         k_projects=cal_preview.k_projects,

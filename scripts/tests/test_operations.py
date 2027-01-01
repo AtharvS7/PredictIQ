@@ -65,6 +65,8 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(check(self.url)['status'], 'passed')
         self.server.payload_override['capabilities']['automatic_prediction'] = True
         self.assertEqual(check(self.url)['status'], 'failed')
+        self.server.payload_override['services']['ml_model'] = 'ready'
+        self.assertEqual(check(self.url)['status'], 'failed')
         self.server.payload_override['capabilities'] = {}
         self.assertEqual(check(self.url)['status'], 'failed')
         self.server.payload_override['release_mode'] = 'unknown'

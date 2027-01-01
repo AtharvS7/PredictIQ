@@ -27,7 +27,10 @@ async def health_check(response: Response):
     Comprehensive health check — verifies DB, ML model, and reports uptime.
     Used by load balancers, Docker HEALTHCHECK, and monitoring tools (D2).
     """
-    model_info = ml_service.get_model_info()
+    prediction_enabled = settings.RELEASE_MODE == "prediction"
+    model_info = ml_service.get_model_info() if prediction_enabled else {
+        "model_loaded": False, "model_mode": "disabled", "model_version": None,
+    }
 
     # DB connectivity check
     db_status = "unknown"
@@ -41,6 +44,11 @@ async def health_check(response: Response):
             await pool.execute('SELECT role_managed, role_sync_pending, role_sync_after FROM profiles LIMIT 0')
             # The planner remains available in both release modes.
             await pool.execute('SELECT id, user_id, inputs_json, created_at FROM budgets LIMIT 0')
+            await pool.execute('SELECT e.request_id, p.approved_at FROM estimates e, proposals p LIMIT 0')
+            await pool.execute(
+                """SELECT a.delivery, a.consent_updated_at, p.project, p.source_position, m.accepted_at
+                   FROM current_actuals a, completed_projects p, workspace_members m LIMIT 0"""
+            )
         db_status = "connected" if result == 1 else "error"
     except Exception as e:
         db_status = f"error: {type(e).__name__}"
@@ -56,7 +64,7 @@ async def health_check(response: Response):
         firebase_status = "not_initialized"
 
     # Overall status: healthy only if all critical services are up
-    is_ml_ready = ml_service.is_ready()
+    is_ml_ready = prediction_enabled and ml_service.is_ready()
     all_healthy = (
         db_status == "connected"
         and (settings.RELEASE_MODE == "manual_budget" or is_ml_ready)

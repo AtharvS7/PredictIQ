@@ -25,7 +25,7 @@ async def log_estimation_analytics(
     cost_usd: float,
     risk_score: float,
 ):
-    """Background task: Log estimation analytics for future model retraining.
+    """Record completion without logging customer scope, identity or prices.
 
     This runs after the HTTP response is sent, so it doesn't block the user.
     """
@@ -33,11 +33,6 @@ async def log_estimation_analytics(
         logger.info(
             "estimation_analytics",
             estimate_id=estimate_id,
-            user_id=user_id,
-            project_type=project_type,
-            effort_hours=round(effort_hours, 1),
-            cost_usd=round(cost_usd, 2),
-            risk_score=round(risk_score, 2),
         )
     except Exception as e:
         # Background tasks should never crash — log and continue

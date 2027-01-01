@@ -7,7 +7,7 @@ All endpoints require admin role.
 from typing import Literal, Optional
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.core.database import get_db
@@ -38,17 +38,19 @@ class UserListItem(BaseModel):
 @router.get("/admin/users")
 async def list_users(
     admin: CurrentUser = Depends(require_role("admin")),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
 ):
-    """List all users with their roles (admin only)."""
+    """List a page of users with their roles (admin only)."""
     pool = await get_db()
     rows = await pool.fetch(
         """SELECT id, email, full_name, role, created_at
            FROM profiles
-           ORDER BY created_at DESC"""
+           ORDER BY created_at DESC, id LIMIT $1 OFFSET $2""", limit, offset,
     )
     return {
         "users": [dict(r) for r in rows],
-        "total": len(rows),
+        "total": await pool.fetchval("SELECT count(*) FROM profiles"),
     }
 
 

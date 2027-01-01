@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     # Application
     DEFAULT_HOURLY_RATE_USD: float = 75.0
     APP_ENV: str = "development"
-    APP_VERSION: str = "3.1.0"
+    APP_VERSION: str = "2.0.0-rc.3"
 
     # Object Storage (S3 / local filesystem)
     STORAGE_BACKEND: Literal["local", "s3"] = "local"

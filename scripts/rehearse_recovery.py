@@ -1,6 +1,6 @@
 """Rehearse populated database/object recovery in fresh, isolated local databases.
 
-Requires PREDICTIQ_TEST_DATABASE_URL on 127.0.0.1:15439. Never touches its
+Requires an allowlisted loopback PREDICTIQ_TEST_DATABASE_URL. Never touches its
 existing database: creates two uniquely named databases and retains evidence.
 Run: python scripts/rehearse_recovery.py --output .tools/recovery-NEW
 """
@@ -18,26 +18,31 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-TABLES = ('profiles', 'document_uploads', 'estimates', 'share_links', 'budgets')
-HEAD = '006_manual_budgets'
+LEGACY_TABLES = ('profiles', 'document_uploads', 'estimates', 'share_links', 'budgets', 'estimate_actuals')
+TABLES = (*LEGACY_TABLES, 'workspaces', 'workspace_members', 'workspace_events',
+          'history_batches', 'completed_projects', 'proposals')
+LEGACY = '007_estimate_actuals'
+HEAD = '010_history_order'
 
 
 def local_connection(dsn):
     parsed = urlsplit(dsn)
     if (parsed.scheme not in {'postgres', 'postgresql'} or parsed.hostname != '127.0.0.1'
-            or parsed.port != 15439 or parsed.path != '/predictiq_integration' or parsed.query or parsed.fragment):
+            or (parsed.port, parsed.path) not in {(15439, '/predictiq_integration'), (15486, '/predictiq_test')}
+            or parsed.query or parsed.fragment or '@' in (parsed.username or '')
+            or '@' in (parsed.password or '') or not parsed.username):
         raise ValueError('Recovery rehearsal requires the isolated local integration endpoint')
-    return {'host': '127.0.0.1', 'port': 15439, 'user': unquote(parsed.username or ''),
+    return {'host': '127.0.0.1', 'port': parsed.port, 'user': unquote(parsed.username or ''),
             'password': unquote(parsed.password or '')}
 
 
-async def fingerprints(connection):
+async def fingerprints(connection, tables=TABLES):
     # Timestamptz JSON otherwise depends on each server's session timezone.
     await connection.execute("SET TIME ZONE 'UTC'")
     result = {}
-    for table in TABLES:
+    for table in tables:
         # Table identifiers are fixed above, never supplied by callers.
-        rows = await connection.fetch(f'SELECT row_to_json(t)::text AS value FROM {table} t ORDER BY id')
+        rows = await connection.fetch(f'SELECT row_to_json(t)::text AS value FROM {table} t ORDER BY value')
         result[table] = {'rows': len(rows), 'sha256': hashlib.sha256(
             '\n'.join(row['value'] for row in rows).encode()).hexdigest()}
     return result
@@ -57,12 +62,18 @@ async def rehearse(dsn, output, pg_bin):
         await admin.execute(f'CREATE DATABASE {target}')
     finally:
         await admin.close()
-    env = os.environ | {'PGHOST': params['host'], 'PGPORT': str(params['port']),
+    # Inherited service and hostaddr settings can override local libpq defaults.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('PG')}
+    env.update({'PGHOST': params['host'], 'PGPORT': str(params['port']),
                         'PGUSER': params['user'], 'PGPASSWORD': params['password'], 'APP_ENV': 'test',
-                        'DATABASE_URL': dsn.rsplit('/', 1)[0] + '/' + source}
+                        'DATABASE_URL': dsn.rsplit('/', 1)[0] + '/' + source})
     started = time.monotonic()
-    subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], cwd=ROOT / 'backend',
-                   env=env, check=True, capture_output=True, timeout=120)
+
+    def migrate(action, revision):
+        subprocess.run([sys.executable, '-m', 'alembic', action, revision], cwd=ROOT / 'backend',
+                       env=env, check=True, capture_output=True, timeout=120)
+
+    migrate('upgrade', LEGACY)
     connection = await asyncpg.connect(**params, database=source)
     payload = b'Recovery fixture: create accounts, manage tasks, search records and export reports.'
     key = f'documents/{uuid.uuid4().hex}.txt'
@@ -79,6 +90,47 @@ async def rehearse(dsn, output, pg_bin):
                                  json.dumps({'project_name': 'Recovery budget', 'contingency_pct': '0',
                                              'tasks': [{'name': 'Review', 'low_hours': '1', 'likely_hours': '2',
                                                         'high_hours': '3', 'hourly_rate_usd': '75'}]}))
+        await connection.execute(
+            'INSERT INTO estimate_actuals(estimate_id, actual_effort_hours, created_by_user_id) VALUES ($1,100,$2)',
+            estimate, owner)
+        legacy = await fingerprints(connection, LEGACY_TABLES)
+    finally:
+        await connection.close()
+
+    # Only this newly created synthetic database is ever downgraded. No post-007 data yet exists.
+    migrate('upgrade', 'head')
+    migrate('downgrade', LEGACY)
+    connection = await asyncpg.connect(**params, database=source)
+    try:
+        if (await connection.fetchval('SELECT version_num FROM alembic_version') != LEGACY
+                or await fingerprints(connection, LEGACY_TABLES) != legacy):
+            raise ValueError('Legacy recovery fixture changed during rollback')
+    finally:
+        await connection.close()
+    migrate('upgrade', 'head')
+    connection = await asyncpg.connect(**params, database=source)
+    try:
+        workspace = await connection.fetchval(
+            "INSERT INTO workspaces(name,owner_id) VALUES ('Rehearsal',$1) RETURNING id", owner)
+        await connection.execute(
+            "INSERT INTO workspace_members(workspace_id,user_id,role,accepted_at) VALUES ($1,$2,'admin',NOW())",
+            workspace, owner)
+        await connection.execute(
+            "INSERT INTO workspace_events(workspace_id,actor_id,subject_id,action) VALUES ($1,$2,$2,'created')",
+            workspace, owner)
+        await connection.execute(
+            "INSERT INTO history_batches(owner_id,idempotency_key,fingerprint,inserted) VALUES ($1,$2,'fixture',1)",
+            owner, uuid.uuid4())
+        await connection.execute(
+            """INSERT INTO completed_projects(workspace_id,owner_id,project_key,project,source_position)
+               VALUES ($1,$2,'fixture',$3,1)""", workspace, owner,
+            json.dumps({'project_name': 'Fixture', 'size_fp': 50, 'actual_hours': 100}))
+        await connection.execute(
+            "INSERT INTO proposals(user_id,reference,version,snapshot) VALUES ($1,'Fixture',1,$2)",
+            owner, json.dumps({'planning_only': True, 'reference': 'Fixture'}))
+        await connection.execute("UPDATE estimates SET request_id=$1 WHERE id=$2", uuid.uuid4(), estimate)
+        await connection.execute("UPDATE estimate_actuals SET delivery=$1 WHERE estimate_id=$2",
+                                 json.dumps({'qa_hours': 2}), estimate)
         before = await fingerprints(connection)
         if await connection.fetchval('SELECT version_num FROM alembic_version') != HEAD:
             raise ValueError('Unexpected migration head')
@@ -97,12 +149,15 @@ async def rehearse(dsn, output, pg_bin):
         after = await fingerprints(restored)
         if before != after or await restored.fetchval('SELECT version_num FROM alembic_version') != HEAD:
             raise ValueError('Restored database differs from populated source')
+        if await restored.fetchval("SELECT delivery->>'qa_hours' FROM current_actuals WHERE estimate_id=$1", estimate) != '2':
+            raise ValueError('Restored outcome view differs')
         restored_key = await restored.fetchval('SELECT storage_path FROM document_uploads WHERE id=$1', document)
         if restored_key != key or (output / 'objects-restored' / key).read_bytes() != payload:
             raise ValueError('Restored document bytes or reference differ')
     finally:
         await restored.close()
     report = {'status': 'passed', 'migration_head': HEAD, 'tables': before,
+              'rollback_verified_to': LEGACY, 'legacy_tables': legacy,
               'object_sha256': hashlib.sha256(payload).hexdigest(),
               'restore_seconds': round(time.monotonic() - restore_started, 3),
               'total_seconds': round(time.monotonic() - started, 3),

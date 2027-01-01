@@ -42,6 +42,14 @@ def init_firebase():
     import json
     import os
 
+    emulator = os.getenv("FIREBASE_AUTH_EMULATOR_HOST")
+    if emulator:
+        if (settings.APP_ENV != "test" or os.getenv("GCLOUD_PROJECT") != "demo-predictiq"
+                or emulator not in {"127.0.0.1:9099", "host.docker.internal:9099", "firebase:9099"}):
+            raise RuntimeError("Firebase Auth emulator is restricted to the isolated test project")
+        _firebase_app = firebase_admin.initialize_app(options={"projectId": "demo-predictiq"})
+        return
+
     # Option 1: Raw JSON from environment variable
     json_str = settings.FIREBASE_CREDENTIALS_JSON
     if json_str:

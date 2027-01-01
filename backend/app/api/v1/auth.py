@@ -41,9 +41,9 @@ async def firebase_auth(user: CurrentUser = Depends(get_current_user)):
 
     if is_new:
         # Create a default profile for new OAuth users
-        await pool.execute(
-            """INSERT INTO profiles (id, full_name, avatar_url, hourly_rate_usd, currency, theme, timezone)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)
+        result = await pool.execute(
+            """INSERT INTO profiles (id, full_name, avatar_url, hourly_rate_usd, currency, theme, timezone, email, role)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                ON CONFLICT (id) DO NOTHING""",
             user.id,
             "",  # full_name — will be updated by frontend
@@ -52,10 +52,19 @@ async def firebase_auth(user: CurrentUser = Depends(get_current_user)):
             "USD",
             "system",
             "UTC",
+            user.email,
+            user.role,
         )
-        logger.info("new_user_synced", user_id=user.id, email=user.email)
+        # A simultaneous first sign-in can win the insert after the SELECT.
+        is_new = result != "INSERT 0 0"
+        logger.info("profile_synced", user_id=user.id, is_new=is_new)
     else:
-        logger.debug("user_auth_verified", user_id=user.id, email=user.email)
+        await pool.execute(
+            """UPDATE profiles SET email=$2, role=CASE WHEN role_managed THEN role ELSE $3 END
+               WHERE id=$1 AND (email IS DISTINCT FROM $2 OR (NOT role_managed AND role IS DISTINCT FROM $3))""",
+            user.id, user.email, user.role,
+        )
+        logger.debug("user_auth_verified", user_id=user.id)
 
     return AuthResponse(
         user_id=user.id,

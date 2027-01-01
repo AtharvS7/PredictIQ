@@ -121,6 +121,21 @@ def analyze_risk(params: dict) -> dict:
 
     risk_score = min(100, risk_score + complexity_boost)
 
+    capacity = params.get("capacity")
+    if capacity and not capacity["fits_central"]:
+        risk_score = max(risk_score, 70)
+        triggered_risks.insert(0, RiskItem(
+            name="Insufficient planned capacity", severity="Critical",
+            description=(f"Central effort exceeds capacity by {capacity['shortfall_hours']:,.2f} h. "
+                         f"Review scope or deadline. Ideal minimum staffing: {capacity['minimum_team']}."),
+        ))
+    elif capacity and not capacity["fits_upper"]:
+        risk_score = max(risk_score, 25)
+        triggered_risks.insert(0, RiskItem(
+            name="Schedule uncertainty", severity="Medium",
+            description="The upper effort scenario exceeds planned capacity. Reserve a buffer.",
+        ))
+
     # Determine risk level
     risk_level = _score_to_level(risk_score)
 

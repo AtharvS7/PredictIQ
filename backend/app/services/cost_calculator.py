@@ -5,7 +5,49 @@ Layer 1: Function Point Estimation
 Layer 2: Production ML Prediction (via ml_service)
 Layer 3: Parametric Cost Conversion
 """
+from decimal import ROUND_HALF_UP, Decimal
+from math import ceil, isfinite
+
 import structlog
+
+HOURS_PER_PERSON_MONTH = 152
+
+def labour_cost(hours: float, rate: float) -> float:
+    return float((Decimal(str(hours)) * Decimal(str(rate))).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    ))
+
+
+def plan_capacity(team_size: int, duration_months: float, low: float, central: float, high: float, utilisation_pct: float = 100) -> dict:
+    """Ideal parallel delivery at constant productivity. Deadlines are constraints."""
+    if not all(map(isfinite, (team_size, duration_months, low, central, high, utilisation_pct))):
+        raise ValueError("Capacity inputs must be finite")
+    if not 0 < utilisation_pct <= 100 or team_size < 1 or duration_months <= 0 or not 0 <= low <= central <= high:
+        raise ValueError("Expected positive capacity and ordered, nonnegative effort")
+    per_person = Decimal(HOURS_PER_PERSON_MONTH) * Decimal(str(utilisation_pct)) / 100
+    monthly = float(per_person * team_size)
+    per_deadline = per_person * Decimal(str(duration_months))
+    capacity = float(per_deadline * team_size)
+    plan = {
+        "hours_per_person_month": HOURS_PER_PERSON_MONTH,
+        "available_hours": round(capacity, 2),
+        "shortfall_hours": round(max(0, central - capacity), 2),
+        "upper_shortfall_hours": round(max(0, high - capacity), 2),
+        "minimum_team": ceil(Decimal(str(central)) / per_deadline),
+        "upper_minimum_team": ceil(Decimal(str(high)) / per_deadline),
+        "utilisation_pct": utilisation_pct,
+        "planned_weeks": round(duration_months * 4.33, 1),
+        "central_months": round(central / monthly, 2),
+        "assumptions": "Ideal parallel work at constant productivity. Dependencies, onboarding and specialist bottlenecks can extend delivery.",
+        "fits_central": central <= capacity,
+        "fits_upper": high <= capacity,
+    }
+    return {
+        "capacity": plan,
+        **{f"timeline_{label}_weeks": max(0.1, round(hours * 4.33 / monthly, 1))
+           for label, hours in (("min", low), ("likely", central), ("max", high))}
+    }
+
 
 logger = structlog.get_logger()
 
@@ -118,14 +160,14 @@ def calculate_cost(
         Dictionary with min, likely, max costs in USD, plus optional p25/p75.
     """
     res = {
-        "cost_min_usd": round(effort_hours_min * hourly_rate_usd, 2),
-        "cost_likely_usd": round(effort_hours_likely * hourly_rate_usd, 2),
-        "cost_max_usd": round(effort_hours_max * hourly_rate_usd, 2),
+        "cost_min_usd": labour_cost(effort_hours_min, hourly_rate_usd),
+        "cost_likely_usd": labour_cost(effort_hours_likely, hourly_rate_usd),
+        "cost_max_usd": labour_cost(effort_hours_max, hourly_rate_usd),
     }
     if effort_hours_p25 is not None:
-        res["cost_p25_usd"] = round(effort_hours_p25 * hourly_rate_usd, 2)
+        res["cost_p25_usd"] = labour_cost(effort_hours_p25, hourly_rate_usd)
     if effort_hours_p75 is not None:
-        res["cost_p75_usd"] = round(effort_hours_p75 * hourly_rate_usd, 2)
+        res["cost_p75_usd"] = labour_cost(effort_hours_p75, hourly_rate_usd)
     return res
 
 
@@ -139,16 +181,16 @@ def calculate_cost_v2(
     p50_eff = float(effort_hours["p50"])
     p90_eff = float(effort_hours["p90"])
     res = {
-        "p10": round(p10_eff * hourly_rate, 2),
-        "p50": round(p50_eff * hourly_rate, 2),
-        "p90": round(p90_eff * hourly_rate, 2),
+        "p10": labour_cost(p10_eff, hourly_rate),
+        "p50": labour_cost(p50_eff, hourly_rate),
+        "p90": labour_cost(p90_eff, hourly_rate),
         "currency": currency,
         "rate": float(hourly_rate),
     }
     if "p25" in effort_hours:
-        res["p25"] = round(float(effort_hours["p25"]) * hourly_rate, 2)
+        res["p25"] = labour_cost(float(effort_hours["p25"]), hourly_rate)
     if "p75" in effort_hours:
-        res["p75"] = round(float(effort_hours["p75"]) * hourly_rate, 2)
+        res["p75"] = labour_cost(float(effort_hours["p75"]), hourly_rate)
     return res
 
 
@@ -189,15 +231,21 @@ def calculate_phase_breakdown(
     Returns:
         List of phase breakdown dictionaries.
     """
+    # Differences of rounded cumulative shares conserve every cent and tenth.
     breakdown = []
+    share = Decimal(0)
+    previous = {"effort_hours": Decimal(0), "cost_usd": Decimal(0), "duration_weeks": Decimal(0)}
+    totals = {"effort_hours": effort_hours_likely, "cost_usd": cost_likely_usd,
+              "duration_weeks": timeline_likely_weeks}
     for phase, ratio in PHASE_RATIOS.items():
-        breakdown.append({
-            "phase": phase,
-            "effort_hours": round(effort_hours_likely * ratio, 1),
-            "cost_usd": round(cost_likely_usd * ratio, 2),
-            "duration_weeks": round(timeline_likely_weeks * ratio, 1),
-            "pct_of_total": round(ratio * 100, 0),
-        })
+        share += Decimal(str(ratio))
+        values = {}
+        for key, total in totals.items():
+            unit = Decimal("0.01" if key == "cost_usd" else "0.1")
+            subtotal = (Decimal(str(total)) * share).quantize(unit, rounding=ROUND_HALF_UP)
+            values[key] = float(subtotal - previous[key])
+            previous[key] = subtotal
+        breakdown.append({"phase": phase, **values, "pct_of_total": round(ratio * 100, 0)})
     return breakdown
 
 

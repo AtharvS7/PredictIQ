@@ -33,5 +33,5 @@ async def parse_stored_document(doc, user_id: str) -> dict:
     except RuntimeError:
         raise HTTPException(status_code=503, detail="Document processing is busy; retry shortly") from None
     if len(result.get("raw_text", "").strip()) < 20:
-        raise HTTPException(status_code=422, detail="Document contains too little text for extraction")
+        raise HTTPException(422, "Too little readable text. Review the document, use OCR locally, or enter a manual estimate.")
     return result

@@ -28,20 +28,28 @@ class EstimateOverrides(BaseModel):
     volatility_score: Optional[int] = Field(None, ge=1, le=5)
     team_experience: Optional[float] = Field(None, ge=1, le=4)
     size_fp: Optional[float] = Field(None, ge=1.0, le=50000.0)
-    size_source: Optional[Literal["user", "nlp"]] = "user"
+    size_source: Optional[Literal["user", "nlp", "verified"]] = None
     size_uncertainty: Optional[dict[str, float]] = None
 
 
-class EstimateRequest(BaseModel):
+class PlanningOptions(BaseModel):
+    workspace_id: UUID | None = None
+    utilisation_pct: float = Field(100, ge=1, le=100)
+    currency: str = Field("USD", pattern="^[A-Za-z]{3}$")
+    request_id: UUID | None = None
+
+
+class EstimateRequest(PlanningOptions):
     """Request body for POST /api/v1/estimates/analyze."""
     document_id: UUID
+    reviewed: bool = False
     overrides: Optional[EstimateOverrides] = None
     size_fp: Optional[float] = Field(None, ge=1.0, le=50000.0)
-    size_source: Optional[Literal["user", "nlp"]] = "user"
+    size_source: Optional[Literal["user", "nlp", "verified"]] = None
     size_uncertainty: Optional[dict[str, float]] = None
 
 
-class ManualEstimateRequest(BaseModel):
+class ManualEstimateRequest(PlanningOptions):
     """Request body for manual estimate without document upload."""
     project_name: ProjectName
     project_type: ProjectType = "Web App"
@@ -56,7 +64,7 @@ class ManualEstimateRequest(BaseModel):
     volatility_score: int = Field(3, ge=1, le=5)
     team_experience: float = Field(2.0, ge=1, le=4)
     size_fp: Optional[float] = Field(None, ge=1.0, le=50000.0)
-    size_source: Optional[Literal["user", "nlp"]] = "user"
+    size_source: Optional[Literal["user", "nlp", "verified"]] = None
     size_uncertainty: Optional[dict[str, float]] = None
 
 
@@ -88,6 +96,10 @@ class EstimateOutputs(BaseModel):
     timeline_likely_weeks: float
     timeline_max_weeks: float
     confidence_pct: float
+    snapshot: dict[str, Any] | None = None
+    capacity: dict[str, Any] | None = None
+    size: dict[str, Any] | None = None
+    nominal_interval_coverage: float | None = None
     risk_score: float
     risk_level: Literal["Low", "Medium", "High", "Critical"]
     top_risks: list[RiskItem]
@@ -121,6 +133,9 @@ class EstimateInputs(BaseModel):
     volatility_score: Optional[int] = None
     team_experience: Optional[float] = None
     size_fp: Optional[float] = None
+    extraction: dict[str, Any] | None = None
+    size_source: str | None = None
+    size_uncertainty: dict[str, float] | None = None
 
 
 class EstimateResult(BaseModel):

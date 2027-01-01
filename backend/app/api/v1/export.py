@@ -24,7 +24,7 @@ logger = structlog.get_logger()
 @router.get("/estimates/{estimate_id}/export/pdf")
 async def export_pdf(
     estimate_id: UUID,
-    currency: str = Query("USD", description="Target currency code (e.g., USD, INR, EUR)"),
+    currency: str | None = Query(None, description="Target currency code (e.g., USD, INR, EUR)"),
     user: CurrentUser = Depends(get_current_user),
 ):
     """Generate and stream a branded PDF report in the selected currency."""
@@ -47,24 +47,16 @@ async def export_pdf(
 
         estimate = {
             "project_name": row["project_name"],
+            "model_version": row.get("model_version"),
             "inputs": inputs_json,
             "outputs": outputs_json,
         }
 
-        # Fetch live exchange rate for the selected currency
-        currency_code = currency.upper().strip()
-        exchange_rate = 1.0
-        if currency_code != "USD":
-            rate = await currency_service.get_rate(currency_code)
-            if rate is not None:
-                exchange_rate = rate
-            else:
-                logger.warning(
-                    "pdf_export_unknown_currency",
-                    currency=currency_code,
-                    message="Falling back to USD",
-                )
-                currency_code = "USD"
+        saved_fx = (outputs_json.get("snapshot") or {}).get("fx", {})
+        currency_code = (currency or saved_fx.get("currency", "USD")).upper().strip()
+        fx = saved_fx if saved_fx.get("currency") == currency_code else await currency_service.snapshot(currency_code)
+        exchange_rate = fx["rate"]
+        estimate["fx"] = fx
 
         pdf_bytes = await run_in_threadpool(
             generate_pdf_report,
@@ -74,7 +66,7 @@ async def export_pdf(
         )
 
         safe_id = str(estimate_id)[:8]
-        filename = f"Predictify_Estimate_{safe_id}_{currency_code}.pdf"
+        filename = f"PredictIQ_Estimate_{safe_id}_{currency_code}.pdf"
         return StreamingResponse(
             io.BytesIO(pdf_bytes),
             media_type="application/pdf",
@@ -110,7 +102,11 @@ async def export_json(
             if not isinstance(value, bytes)  # Exclude binary data from JSON export
         }
 
-        return JSONResponse(content=jsonable_encoder(result_dict))
+        for key in ("inputs_json", "outputs_json"):
+            if isinstance(result_dict.get(key), str):
+                result_dict[key] = json.loads(result_dict[key])
+        result_dict.get("outputs_json", {}).pop("request_digest", None)
+        return JSONResponse(content=jsonable_encoder(result_dict), headers={"Cache-Control": "no-store"})
     except HTTPException:
         raise
     except Exception as e:

@@ -8,15 +8,45 @@ from uuid import UUID
 import structlog
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import CurrentUser, get_current_user, require_role
 from app.models.document import DocumentMetadata, DocumentUploadRequest
 from app.services.document_analysis import MAX_DOCUMENT_BYTES, parse_stored_document
 from app.services.document_parser import document_parser
+from app.services.scope_review import review_scope
 from app.services.storage_service import storage_service
 
 router = APIRouter()
 logger = structlog.get_logger()
+
+
+@router.delete("/documents/{document_id}", status_code=204)
+async def remove_document(document_id: UUID, user: CurrentUser = Depends(require_role("editor"))):
+    """Erase source and extraction metadata while retaining existing financial results."""
+    pool = await get_db()
+    async with pool.acquire() as conn, conn.transaction():
+        doc = await conn.fetchrow(
+            "SELECT storage_path FROM document_uploads WHERE id=$1 AND user_id=$2 FOR UPDATE",
+            document_id, user.id,
+        )
+        if not doc:
+            raise HTTPException(404, "Document not found")
+        key = doc["storage_path"]
+        if key and not storage_service.belongs_to_user(key, user.id):
+            raise HTTPException(409, "Invalid storage reference")
+        await conn.execute(
+            """UPDATE estimates SET document_id=NULL, inputs_json=inputs_json-'extraction'
+               WHERE document_id=$1 AND user_id=$2""", document_id, user.id,
+        )
+        await conn.execute("DELETE FROM document_uploads WHERE id=$1 AND user_id=$2", document_id, user.id)
+        if key:
+            try:
+                deleted = await storage_service.delete(key)
+            except Exception:
+                raise HTTPException(503, "Storage unavailable. Retry removal.") from None
+            if not deleted and settings.STORAGE_BACKEND != "local":
+                raise HTTPException(503, "Storage deletion could not be verified")
 
 
 @router.post("/documents/upload", response_model=DocumentMetadata)
@@ -68,7 +98,7 @@ async def upload_document_file(
             "text/plain; charset=utf-8",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         ]
-        mime = file.content_type or "application/octet-stream"
+        mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
         if mime not in allowed_types:
             lower_name = (file.filename or "").lower()
             if lower_name.endswith(".md") or lower_name.endswith(".markdown"):
@@ -121,7 +151,6 @@ async def upload_document_file(
             doc_id=str(row["id"]),
             user_id=user.id,
             size=file_size,
-            storage_key=storage_key,
         )
 
         return DocumentMetadata(
@@ -266,8 +295,9 @@ async def extract_document_parameters(
             "volatility_score": extracted.get("volatility_score", {}).get("value", 3),
             "team_experience": extracted.get("team_experience", {}).get("value", 3.0),
             "feature_count": extracted.get("feature_count", {}).get("value", 10),
-            "size_fp": size_info.get("value", 90.0),
-            "size": size_info.get("value", 90.0),
+            "review": review_scope(raw_text, extracted),
+            "size_fp": size_info.get("value") if size_info.get("coverage_flag") != "no_requirements_found" else None,
+            "size": size_info.get("value") if size_info.get("coverage_flag") != "no_requirements_found" else None,
             "size_basis": size_info.get("size_basis", {}),
             "coverage_flag": size_info.get("coverage_flag", "ok"),
             "notes": notes_list,
@@ -287,7 +317,6 @@ async def extract_document_parameters(
         logger.info(
             "document_nlp_extracted",
             doc_id=document_id,
-            project_name=result["project_name"],
             tech_count=len(result["tech_stack"]),
         )
 

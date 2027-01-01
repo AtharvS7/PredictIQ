@@ -13,6 +13,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from uuid import UUID
 
 import bcrypt
 import structlog
@@ -33,9 +34,11 @@ from app.services.benchmark import get_benchmark_comparison
 from app.services.cost_calculator import (
     calculate_cost,
     calculate_phase_breakdown,
-    calculate_timeline,
     compute_functional_size,
+    plan_capacity,
 )
+from app.services.currency_service import currency_service
+from app.services.history import calibration_history
 from app.services.ml_service import ml_service
 from app.services.risk_analyzer import analyze_risk
 
@@ -67,6 +70,12 @@ class EstimateService:
         size_source: str = "user",
         size_uncertainty: dict[str, float] | None = None,
         db_pool: Any = None,
+        workspace_id: UUID | None = None,
+        utilisation_pct: float = 100,
+        currency: str = "USD",
+        extraction: dict | None = None,
+        request_id: UUID | None = None,
+        request_digest: str | None = None,
     ) -> EstimateResult:
         """Core estimation pipeline — shared by both document and manual flows.
 
@@ -83,6 +92,9 @@ class EstimateService:
         if size_fp is not None and float(size_fp) > 0:
             final_size_fp = float(size_fp)
         else:
+            if size_source == "verified":
+                raise HTTPException(422, "Verified sizing requires an explicit size")
+            size_source = "proxy"
             final_size_fp = compute_functional_size(feature_count, integration_count)
 
         # Query consented organization actuals for Empirical-Bayes calibration (R05)
@@ -90,13 +102,7 @@ class EstimateService:
         if user_id:
             try:
                 pool = db_pool if db_pool is not None else await get_db()
-                rows = await pool.fetch(
-                    """SELECT functional_size_delivered, actual_effort_hours
-                       FROM estimate_actuals
-                       WHERE created_by_user_id = $1 AND consent_for_training = true
-                       LIMIT 20""",
-                    user_id,
-                )
+                rows = await calibration_history(pool, user_id, workspace_id)
                 if rows:
                     org_actuals = [
                         {
@@ -109,9 +115,12 @@ class EstimateService:
                         and float(r["functional_size_delivered"]) > 0
                         and float(r["actual_effort_hours"]) > 0
                     ]
+            except HTTPException:
+                raise
             except Exception:
-                # Table or columns may be unavailable in isolated unit tests; fail open
-                pass
+                if workspace_id:
+                    raise HTTPException(503, "Workspace history unavailable") from None
+                logger.warning("personal_calibration_history_unavailable")
 
         # Step 2: ML Prediction
         params = {
@@ -134,7 +143,8 @@ class EstimateService:
         ml_result = ml_service.predict(params)
         # Capture provenance before the next await: another request may disable
         # model readiness while this estimate waits for the database.
-        model_version = ml_service.get_model_info().get("model_version")
+        model_info = ml_service.get_model_info()
+        model_version = model_info.get("model_version")
         if not isinstance(model_version, str) or not model_version.strip():
             raise HTTPException(status_code=503, detail="Prediction service is unavailable")
         effort_likely = ml_result["effort_hours_likely"]
@@ -157,7 +167,7 @@ class EstimateService:
         )
 
         # Step 4: Timeline
-        timeline = calculate_timeline(duration_months, team_size)
+        timeline = plan_capacity(team_size, duration_months, effort_min, effort_likely, effort_max, utilisation_pct)
 
         # Phase breakdown
         phases = calculate_phase_breakdown(
@@ -165,7 +175,7 @@ class EstimateService:
         )
 
         # Step 5: Risk analysis
-        risk_result = analyze_risk(params)
+        risk_result = analyze_risk({**params, "capacity": timeline["capacity"]})
 
         # Step 6: Benchmark comparison
         benchmark = get_benchmark_comparison(
@@ -195,6 +205,9 @@ class EstimateService:
             volatility_score=volatility_score,
             team_experience=team_experience,
             size_fp=final_size_fp,
+            extraction=extraction,
+            size_source=size_source,
+            size_uncertainty=size_uncertainty,
         )
 
         outputs = EstimateOutputs(
@@ -208,6 +221,18 @@ class EstimateService:
             timeline_likely_weeks=timeline["timeline_likely_weeks"],
             timeline_max_weeks=timeline["timeline_max_weeks"],
             confidence_pct=confidence,
+            nominal_interval_coverage=ml_result.get("nominal_interval_coverage"),
+            size=ml_result.get("size"),
+            capacity=timeline["capacity"],
+            snapshot={
+                "costing_version": "capacity-v1",
+                "model_version": model_version,
+                "model_sha256": model_info.get("model_sha256"),
+                "workspace_id": str(workspace_id) if workspace_id else None,
+                "history_policy": "consented-recent-20-v1",
+                "hourly_rate_usd": hourly_rate,
+                "fx": await currency_service.snapshot(currency),
+            },
             risk_score=risk_result["risk_score"],
             risk_level=risk_result["risk_level"],
             top_risks=risk_result["top_risks"],
@@ -230,11 +255,15 @@ class EstimateService:
         inputs_dict = inputs.model_dump()
         outputs_dict = outputs.model_dump()
 
+        if request_id:
+            outputs_dict["request_digest"] = request_digest
+
         saved = await pool.fetchrow(
             """INSERT INTO estimates
                (user_id, document_id, project_name, status, inputs_json, outputs_json,
-                effort_likely_hours, cost_likely_usd, duration_likely_weeks, risk_score, confidence_pct, model_version)
-               VALUES ($1, $2, $3, 'complete', $4, $5, $6, $7, $8, $9, $10, $11)
+                effort_likely_hours, cost_likely_usd, duration_likely_weeks, risk_score, confidence_pct, model_version, request_id)
+               VALUES ($1, $2, $3, 'complete', $4, $5, $6, $7, $8, $9, $10, $11, $12)
+               ON CONFLICT (user_id, request_id) DO NOTHING
                RETURNING *""",
             user_id,
             document_id,
@@ -247,8 +276,20 @@ class EstimateService:
             risk_result["risk_score"],
             confidence,
             model_version,
+            request_id,
         )
 
+        if not saved and request_id:
+            previous = await pool.fetchval(
+                """SELECT id FROM estimates WHERE user_id=$1 AND request_id=$2
+                   AND outputs_json->>'request_digest'=$3 AND status='complete'""",
+                user_id, request_id, request_digest,
+            )
+            if previous:
+                replay = await self.get_estimate(str(previous), user_id)
+                if replay:
+                    return replay
+            raise HTTPException(409, "Request ID already used")
         if not saved:
             raise RuntimeError("Failed to save estimate")
 
@@ -293,37 +334,29 @@ class EstimateService:
         order_clause = sort_map.get(sort, "created_at DESC")
         offset = (page - 1) * per_page
 
-        if project_type:
-            rows = await pool.fetch(
-                f"""SELECT * FROM estimates
-                    WHERE user_id = $1 AND status != 'deleted'
-                      AND inputs_json->>'project_type' = $2
-                    ORDER BY {order_clause}
-                    LIMIT $3 OFFSET $4""",
-                user_id, project_type, per_page, offset,
-            )
-            count_row = await pool.fetchval(
-                """SELECT COUNT(*) FROM estimates
-                   WHERE user_id = $1 AND status != 'deleted'
-                     AND inputs_json->>'project_type' = $2""",
-                user_id, project_type,
-            )
-        else:
-            rows = await pool.fetch(
-                f"""SELECT * FROM estimates
-                    WHERE user_id = $1 AND status != 'deleted'
-                    ORDER BY {order_clause}
-                    LIMIT $2 OFFSET $3""",
-                user_id, per_page, offset,
-            )
-            count_row = await pool.fetchval(
-                """SELECT COUNT(*) FROM estimates
-                   WHERE user_id = $1 AND status != 'deleted'""",
-                user_id,
-            )
-
+        # Get the filtered total and summaries in one consistent snapshot.
+        # Avoid loading private scope evidence and calibration into the listing.
+        rows = await pool.fetch(
+            f"""SELECT id, project_name, version, status, created_at, updated_at,
+                       cost_likely_usd, risk_score, confidence_pct, duration_likely_weeks,
+                       jsonb_strip_nulls(jsonb_build_object('project_type', inputs_json->'project_type')) AS inputs_json,
+                       jsonb_strip_nulls(jsonb_build_object('cost_min_usd', outputs_json->'cost_min_usd',
+                                          'cost_max_usd', outputs_json->'cost_max_usd',
+                                          'risk_level', outputs_json->'risk_level')) AS outputs_json,
+                       count(*) OVER () AS filtered_count
+                FROM estimates WHERE user_id=$1 AND status!='deleted'
+                  AND ($2::text IS NULL OR inputs_json->>'project_type'=$2)
+                ORDER BY {order_clause}, id DESC LIMIT $3 OFFSET $4""",
+            user_id, project_type or None, per_page, offset,
+        )
         estimates = [self._row_to_summary(row) for row in rows]
-        total = count_row or len(estimates)
+        total = rows[0]["filtered_count"] if rows else 0
+        if offset and not rows:
+            total = await pool.fetchval(
+                """SELECT count(*) FROM estimates WHERE user_id=$1 AND status!='deleted'
+                   AND ($2::text IS NULL OR inputs_json->>'project_type'=$2)""",
+                user_id, project_type or None,
+            )
 
         return EstimateListResponse(
             estimates=estimates,
@@ -352,7 +385,7 @@ class EstimateService:
 
         size_dict = outputs_json.get("size")
         if not size_dict and inputs_json.get("size_fp") is not None:
-            size_dict = {"value": float(inputs_json["size_fp"]), "source": "user"}
+            size_dict = {"value": float(inputs_json["size_fp"]), "source": inputs_json.get("size_source") or "unknown"}
 
         return EstimateResult(
             estimate_id=str(row["id"]),
