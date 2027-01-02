@@ -1,120 +1,44 @@
-Status: Approved | Applies to: 2.0.0-rc.3 | Verified against commit: cdca041 | Date: 2026-11-08
+Status: Active | Applies to: 2.0.0-rc.3 | Verified against commit: a68eae4 | Date: 2027-01-01
 
-# CI/CD Architecture & Unified Release Gate Integration
+# Continuous integration and release checks
 
-This document specifies the Continuous Integration and Continuous Deployment (CI/CD) pipeline for PredictIQ, detailing GitHub Actions workflows, automated security scanning, and the unified release gate.
+The header identifies the backend baseline for this guide. Use the exact commit and run logs for each candidate's verification record. A push to `dev3` starts development checks. It grants no deployment approval.
 
----
+## What runs in GitHub Actions
 
-## 1. Pipeline Architecture Overview
+`.github/workflows/ci.yml` runs on pushes to any branch and on pull requests targeting `main`, `dev`, `dev2` or `dev3`. A newer run on the same ref can cancel a previous run. Compare the run's commit SHA with the candidate before interpreting results.
 
-PredictIQ employs a strict, fail-closed CI/CD pipeline ensuring that every push, pull request, and deployment candidate undergoes identical verification steps locally and in CI.
+| Job or group | What to inspect |
+|---|---|
+| Quick checks | Model integrity and historical metrics, documentation and the release script with `--skip-slow`. The evidence artifact covers only the selected checks. |
+| Backend lint and tests | Ruff and mypy precede the Linux suite with migrated PostgreSQL 18 and the separate Windows smoke suite. Check the coverage report and any skips. |
+| Frontend checks and build | Type checking, linting, component tests and dependency audit precede the production build. |
+| Security scan | Secret scan, Python lockfile audit, Bandit and scripts tests. A failed audit still fails the job even when later checks run. |
+| Docker build | The job builds the current backend and runs `scripts/verify_backend_image.py` before building and checking the frontend container. Inspect the image test separately from host tests. |
+| Browser acceptance | Playwright runs against Chromium. The authenticated journey uses a migrated test database and the Firebase Auth emulator. Its prediction fixture tests the API contract, not model accuracy. |
 
-```mermaid
-flowchart TD
-    subgraph Local["Local Developer Workstation"]
-        Dev["Developer Commits Code"]
-        PrePush["python scripts/release_gate.py\n(9 Unified Validation Steps)"]
-        Dev --> PrePush
-    end
+The Docker job runs independently of the other jobs. Its backend check uses a temporary internal network and disposable PostgreSQL. It exercises migration upgrade, rollback to `007_estimate_actuals`, re-upgrade, non-root startup, writable uploads, liveness, readiness and OpenAPI access. The configured emulator address allows SDK initialization. Only the separate authenticated journey checks token exchange.
 
-    subgraph CI["GitHub Actions Pipeline (.github/workflows/ci.yml)"]
-        Gate["Job 0: Release Gate — Unified Validation\n(python scripts/release_gate.py --skip-slow)"]
-        LintBack["Job 1: Backend Lint & Mypy"]
-        LintFront["Job 2: Frontend Typecheck & Vitest"]
-        TestBack["Job 3: Backend Pytest (PostgreSQL 18 Service)"]
-        Audit["Job 4: Dependency & Security Audits"]
+## Local development
 
-        PrePush -->|git push| Gate
-        Gate --> LintBack
-        Gate --> LintFront
-        Gate --> TestBack
-        Gate --> Audit
-    end
+Run commands at the repository root from an isolated Python environment. Install the hashed backend dependencies and the check tools listed in `ci.yml`. Install Node dependencies with `npm --prefix frontend ci` when checking the UI. Keep real customer data, credentials and production database URLs out of test environments.
 
-    subgraph CD["Deployment Pipelines"]
-        Staging["cd-staging.yml\nDeploy to Staging ECS / App Runner"]
-        Prod["cd-production.yml\nDeploy to Production ECS / App Runner"]
+| Command | Scope |
+|---|---|
+| `python scripts/release_gate.py --skip-slow` | Omits the backend test suite, frontend tests, frontend build and container smoke test. |
+| `python scripts/release_gate.py --backend-only` | Runs backend and repository checks, including the local container model check. |
+| `python scripts/release_gate.py --frontend-only` | Runs UI and shared repository checks. |
+| `python scripts/release_gate.py --json` | Runs the full local selection and emits a machine-readable report. |
 
-        TestBack -->|Merge to dev3| Staging
-        TestBack -->|Release Tag v*| Prod
-    end
-```
+For database tests, set `PREDICTIQ_TEST_DATABASE_URL` to a disposable local PostgreSQL database. From `backend/`, set `APP_ENV=test` and point `DATABASE_URL` at that same database for `python -m alembic upgrade head`. Verify the target first. Return to the repository root before running the gate. Missing database integration coverage blocks the full backend check.
 
----
+The local gate writes `.tools/RELEASE_EVIDENCE.md`. Preserve the report with the candidate SHA before another invocation overwrites it. Use `--allow-uncommitted` only for work in progress. Compare protected branch references with the baseline constants in `scripts/release_gate.py`. These checks cannot establish server-side branch protection settings.
 
-## 2. The Unified Release Gate (`scripts/release_gate.py`)
+## Model and deployment decisions
 
-To eliminate the "works on my machine" discrepancy, PredictIQ maintains a single canonical validation gate script executed both locally and as Job 0 in `.github/workflows/ci.yml`.
+- `model-promotion.yml` runs manually or on changes to the production model directory. It checks integrity, training/export agreement and held-out performance. Passing the historical floors alone does not qualify a new model.
+- `security-weekly.yml` runs scheduled dependency scans and also runs on pushes to `main`. Review alerts and audit artifacts separately from CI.
+- `operations.yml` is a manual, bounded readiness probe for the configured `PREDICTIQ_API_BASE_URL`. Only use it with authorization for that target. It cannot establish monthly uptime.
+- Both legacy deployment jobs in `cd-staging.yml` and `cd-production.yml` are disabled. A merge, tag or manual workflow request will not run those jobs. Confirm any separately configured hosting integration before releasing.
 
-### The 9 Release Gate Checks
-
-| Step | Validation Domain | Command / Operation | Pass Criteria |
-|------|-------------------|---------------------|---------------|
-| **1** | **Python Linting** | `ruff check backend/app backend/ml --select E,W,F,I --ignore E501,E402` | Zero errors or style violations. |
-| **2** | **Python Static Typing** | `mypy app/` (with `backend/mypy.ini`) | Zero type errors across all backend source files. |
-| **3** | **Backend Test Suite** | `pytest backend/tests -q` | All 660+ unit and integration tests passing. |
-| **4** | **Scripts Test Suite** | `pytest scripts/tests -q` | All release gate and tooling regression tests passing. |
-| **5** | **Frontend Typecheck** | `npm --prefix frontend run typecheck` | Zero TypeScript compiler (`tsc`) errors. |
-| **6** | **Frontend Unit Tests** | `npx --prefix frontend vitest run --root frontend --pool=forks` | All 132 component tests passing across 24 test suites. |
-| **7** | **Frontend Production Build** | `npm --prefix frontend run build` | Clean Vite production asset bundling in `frontend/dist/`. |
-| **8** | **Security & Hygiene Audit** | File tree and git inspection | Zero uncommitted tracked modifications, zero secrets (`.env`, `*.pem`, `serviceAccount*.json`), zero files > 50MB. |
-| **9** | **Branch Protection Verification** | `git ls-remote origin` | Confirms protected baselines `origin/main` (`894c3da...`) and `origin/dev2` (`d7a66b4...`) remain untouched. |
-
-### CLI Options for Local Execution
-
-```bash
-# Run full comprehensive release gate
-python scripts/release_gate.py
-
-# Skip slow test and build steps for rapid pre-commit validation
-python scripts/release_gate.py --skip-slow
-
-# Run backend-only or frontend-only validation
-python scripts/release_gate.py --backend-only
-python scripts/release_gate.py --frontend-only
-
-# Allow uncommitted changes (emits warning rather than error)
-python scripts/release_gate.py --allow-uncommitted
-
-# Generate machine-readable JSON summary
-python scripts/release_gate.py --json
-```
-
----
-
-## 3. GitHub Actions Workflows
-
-### `ci.yml` (Main CI Pipeline)
-- **Triggers**: Pushes to any branch and pull requests targeting `main`, `dev`, `dev2`, or `dev3`.
-- **Concurrency**: Cancels in-progress runs on identical branches (`concurrency.cancel-in-progress: true`).
-- **PostgreSQL Service**: Spawns an isolated `postgres:18` container for backend integration tests, running database migrations automatically.
-
-### `cd-staging.yml` (Staging Continuous Delivery)
-- **Triggers**: Automatic upon push/merge to `dev3`.
-- **Actions**:
-  1. Executes unified release gate.
-  2. Builds multi-arch backend container image tagged with commit SHA.
-  3. Pushes image to ECR staging repository.
-  4. Triggers ECS Fargate task deployment and runs database migration task.
-  5. Deploys frontend build to staging S3 bucket and invalidates CloudFront.
-  6. Executes `scripts/check_operations.py` health probe.
-
-### `cd-production.yml` (Production Release Gate)
-- **Triggers**: Tag creation matching `v*.*.*`.
-- **Approval Gate**: Requires manual confirmation from designated production release managers via GitHub Environments.
-- **Actions**:
-  1. Performs full release checklist verification.
-  2. Tags production image with semantic version and pushes to production ECR.
-  3. Updates production ECS task definition.
-  4. Executes zero-downtime rolling service update.
-  5. Executes post-deployment smoke tests.
-
----
-
-## 4. Branch Protection Invariants
-
-PredictIQ maintains strict branch protection invariants:
-- **`origin/main`**: Permanently locked at canonical commit `894c3dabfc5aa71cdaf4c6071b94f1c5f7e56b43`.
-- **`origin/dev2`**: Permanently locked at canonical baseline `d7a66b4095b8ae84f818900c2199c243f9d46b5f`.
-- **`origin/dev3`**: Active development branch. Direct pushes to protected branches are rejected by pre-receive hooks and GitHub branch protection rules.
+Use the [release checklist](release-checklist.md) to record results, unresolved issues and the deployment decision.

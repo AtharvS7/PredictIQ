@@ -20,7 +20,9 @@
 **/dist/
 **/uploads/
 **/*.log
-.tools/
+**/.tools/
+.worktrees/
+private/
 **/test-results/
 **/playwright-report/
 **/*-results.txt

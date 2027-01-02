@@ -7,6 +7,7 @@ output parsing, forbidden file detection, and remote branch protection.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import scripts.release_gate as rg
@@ -233,6 +234,32 @@ class TestSecurityAndHygieneAudit:
         assert "Tracked forbidden node_modules" in result.output
         assert "Tracked forbidden cache file: backend/__pycache__/app.pyc" in result.output
         assert "Tracked forbidden cache file: .pytest_cache/v/cache" in result.output
+
+
+def test_backend_suite_requires_isolated_integration_tests():
+    with patch.object(rg, "run_command", return_value=(0, "805 passed, 6 skipped", 1)):
+        assert rg.check_backend_tests("python").status == "FAIL"
+
+
+def test_container_build_failure_blocks_full_gate():
+    with patch.object(rg, "run_command", return_value=(127, "Docker unavailable", 0)) as run:
+        assert rg.check_linux_container_smoke().status == "FAIL"
+        run.assert_called_once()
+
+
+def test_container_smoke_uses_just_built_image_without_host_source():
+    def fake_docker(command, **kwargs):
+        if command[1] == "build":
+            Path(command[command.index("--iidfile") + 1]).write_text("sha256:fixture")
+            return 0, "", 1.0
+        assert command[1] == "run"
+        assert "sha256:fixture" in command
+        assert "-v" not in command and "--mount" not in command
+        return 0, "Linux container verified", 0.2
+
+    with patch.object(rg, "run_command", side_effect=fake_docker) as run:
+        assert rg.check_linux_container_smoke().status == "PASS"
+        assert run.call_count == 2
 
 
 class TestRemoteBranchProtection:

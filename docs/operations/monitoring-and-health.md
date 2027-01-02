@@ -1,150 +1,40 @@
-Status: Approved | Applies to: 2.0.0-rc.3 | Verified against commit: cdca041 | Date: 2026-11-08
+Status: Active | Applies to: 2.0.0-rc.3 | Verified against commit: a68eae4 | Date: 2027-01-01
 
-# Health Checks, Monitoring & Production Alerting Architecture
+# Health probes and response to slow requests
 
-PredictIQ provides multi-tiered health endpoints, structured observability metrics, and automated alerting rules designed for Kubernetes, AWS ECS, and cloud-native load balancers.
+## Current behavior
 
----
+The [health router](../../backend/app/api/v1/health.py) exposes three public GET routes. The Docker image and Compose backend health checks use readiness.
 
-## 1. Health Probe Endpoints Reference
+| Route | Meaning | Operator action |
+| --- | --- | --- |
+| `/api/v1/live` | Returns HTTP 200 with status `alive` when the API can respond. It makes no dependency calls. | Investigate sustained timeouts for event loop stalls, resource exhaustion or process failure before restarting. |
+| `/api/v1/ready` | Returns HTTP 200 with status `healthy` or HTTP 503 with status `degraded` for the configured release mode. | Use for traffic admission. Inspect `services`, `release_mode` and `capabilities` before restoring traffic. |
+| `/api/v1/health` | Runs the same handler and checks as readiness. | Use for diagnosis. Polling both endpoints duplicates the work. |
 
-The API exposes three distinct endpoints with differentiated operational semantics:
+The five-second deadline covers the PostgreSQL check, including pool acquisition, a connectivity query and read probes for required columns. The probes cover managed roles in `profiles`, `budgets`, `estimates`, `proposals`, `current_actuals`, `completed_projects` and `workspace_members`. They include the import ordering column from migration `010_history_order`. They do not perform writes or verify every migration. The full HTTP request can take longer than five seconds.
 
-```mermaid
-flowchart TD
-    subgraph Probes["Orchestration Probes"]
-        LiveProbe["GET /api/v1/live\n(Liveness Probe)"]
-        ReadyProbe["GET /api/v1/ready\n(Readiness Probe)"]
-        HealthProbe["GET /api/v1/health\n(Diagnostic Health)"]
-    end
+Both modes require a connected database and an initialized Firebase Admin SDK. Initialization alone cannot establish that token verification, revocation checks or downstream APIs work. In `prediction` mode, readiness also requires the model service to be ready. If the model fails, the manual budget capability can still be true while readiness returns 503. In `manual_budget` mode, model checks are disabled and automatic prediction is false. A healthy manual-only instance can report `services.ml_model` as `not_loaded`.
 
-    subgraph Evaluation["Verification Targets"]
-        Process["FastAPI Event Loop Responsive?"]
-        DBPool["Neon DB Pool Acquired < 5.0s?\nSchema Verified?"]
-        MLModel["Production Model Bundle Verified?\nZero Tampering?"]
-        FB["Firebase Admin Initialized?"]
-    end
+Use separate synthetic checks for authenticated requests, document storage, parsing and exports. Model readiness does not establish prediction accuracy. The process uptime field resets on restart. Monthly availability requires independent monitoring.
 
-    LiveProbe --> Process
-    ReadyProbe --> DBPool
-    ReadyProbe --> MLModel
-    ReadyProbe --> FB
-    HealthProbe --> DBPool
-    HealthProbe --> MLModel
-    HealthProbe --> FB
-```
+## Local measurements and targets
 
----
+The [development evidence](../evidence/dev3-planning-010.md) records two Windows loopback bursts. Each used 100 separate Firebase emulator accounts requesting empty estimate lists. Each returned 100 HTTP 200 responses. Both missed the standard API p95 target of less than 500 ms.
 
-### 1.1. Liveness Probe (`GET /api/v1/live`)
-- **Purpose**: Verifies that the Python process is alive and the ASGI event loop is processing requests.
-- **Dependency Isolation**: Independent of database, S3, or model state.
-- **Orchestration Usage**: Container restart trigger (Kubernetes `livenessProbe` / ECS container healthcheck). If this fails, the container is deadlocked and must be restarted.
-- **Status Code**: Always `HTTP 200 OK`.
+| Burst | p95 | Throughput | Conditions |
+| --- | ---: | ---: | --- |
+| First | 1,409 ms | 68.51 requests/s | An image build shared the 8 GB host. |
+| Second | 3,141 ms | 30.59 requests/s | The build was paused. The database pool was warm. |
 
-#### Response Payload (Real Captured)
-```json
-{
-  "status": "alive"
-}
-```
+The runs do not isolate a cause or establish a speedup. Neither exercised extraction or PDF generation under concurrent load. The remaining proposed p95 targets are under two seconds for manual estimation, ten seconds for typical extraction and five seconds for PDF generation. Single-request timings cannot establish those percentiles. The unexpected 5xx target is below 0.5% at 100 concurrent test users. The monthly availability objective is 99.9%. Sustained production performance and availability remain unmeasured.
 
----
+## Proposed monitoring and response
 
-### 1.2. Readiness Probe (`GET /api/v1/ready`)
-- **Purpose**: Verifies whether the container instance is fully capable of serving live customer traffic.
-- **Checks Executed**:
-  1. Acquires a connection from the Neon PostgreSQL pool within a strict 5.0s timeout (`READINESS_TIMEOUT_SECONDS`).
-  2. Executes schema validation queries against `profiles` and `budgets` tables.
-  3. Verifies that the production ML model bundle is verified and operational (`ml_service.is_ready()`).
-  4. Confirms Firebase Admin SDK is initialized.
-- **Orchestration Usage**: Ingress load balancer target health check (ALB / Cloudflare). If this returns 503, traffic is drained away from the instance without terminating the container.
-- **Status Code**: `HTTP 200 OK` (if healthy) or `HTTP 503 Service Unavailable` (if degraded).
+The [audit middleware](../../backend/app/middleware/audit_log.py) emits structured request events with method, route template, status, duration, user identifier and request ID. It skips some paths, including `/api/v1/health`. The following controls are recommendations. No external alert delivery, shared limiter or durable processing queue is established by these checks.
 
-#### Response Payload (Real Captured)
-```json
-{
-  "status": "healthy",
-  "release_mode": "prediction",
-  "capabilities": {
-    "manual_budget": true,
-    "automatic_prediction": true
-  },
-  "version": "2.0.0-rc.3",
-  "uptime_seconds": 1420,
-  "services": {
-    "database": "connected",
-    "ml_model": "ready",
-    "firebase": "initialized"
-  },
-  "model_loaded": true,
-  "model_mode": "production_v2_monotone",
-  "model_version": "2.0.0-rc.1",
-  "best_model": "MultivariateMonotoneModel + MondrianConformalPredictor",
-  "training_samples": 915,
-  "n_features": 3,
-  "r2_score": 0.314,
-  "mdape": 0.539,
-  "dataset_sources": [
-    "china",
-    "desharnais",
-    "kitchenham",
-    "maxwell",
-    "albrecht",
-    "att_aptness"
-  ],
-  "confidence_method": "mondrian_split_conformal_80pct",
-  "interval_method": "inductive_conformal_p10_p50_p90",
-  "nominal_interval_coverage": 0.8,
-  "dataset_sha256": "b05ad3b0111d4ed3ff89b7aa2a0f653e494f81953c701916f27756d1746eede3",
-  "manifest_sha256": "690da0cd5bc462cb021cbbec2f2199fc816cff39a02a55e3753cf72f432b69c3"
-}
-```
-
----
-
-### 1.3. Diagnostic Health Check (`GET /api/v1/health`)
-- **Purpose**: Provides detailed operational metrics, model provenance, and subsystem status for administrative dashboards and operations monitoring.
-- **Status Code**: `HTTP 200 OK` (when all subsystems operational) or `HTTP 503 Service Unavailable` (when degraded).
-
----
-
-## 2. Key Observability Metrics
-
-The application emits structured operational metrics via `structlog` and CloudWatch / Prometheus adapters:
-
-| Metric Name | Type | Unit | Description | Target / SLA |
-|-------------|------|------|-------------|--------------|
-| `http_requests_total` | Counter | Count | Total requests partitioned by `method`, `endpoint`, and `status_code`. | N/A |
-| `http_request_duration_seconds` | Histogram | Seconds | End-to-end HTTP request latency. | P95 < 250ms, P99 < 800ms |
-| `db_pool_active_connections` | Gauge | Count | Connections currently in active use. | < 80% pool capacity |
-| `db_pool_available_connections` | Gauge | Count | Idle connections available in pool. | > 1 connection |
-| `ml_inference_duration_seconds` | Histogram | Seconds | Time spent evaluating ML power laws and conformal bounds. | P95 < 15ms |
-| `ml_predictions_total` | Counter | Count | Total ML predictions executed partitioned by `tier` (A, B, C). | N/A |
-| `ml_ood_detections_total` | Counter | Count | Predictions flagged as Out-of-Distribution. | < 5% of requests |
-
----
-
-## 3. Production Alerting Thresholds
-
-PredictIQ defines 5 primary CloudWatch / Datadog alerting rules:
-
-### Alert 1: High API Error Rate (P1)
-- **Expression**: $\frac{\sum \text{5xx responses}}{\sum \text{all requests}} > 0.01$ (1% error rate) over a 5-minute evaluation window.
-- **Action**: PagerDuty notification to on-call engineering team; triggers incident triage playbook.
-
-### Alert 2: Readiness Failure / Unhealthy Hosts (P1)
-- **Expression**: `/api/v1/ready` returning 503 or failing health checks for $\ge 2$ consecutive evaluations.
-- **Action**: Immediate on-call escalation; ALB automatically drains traffic from failing task.
-
-### Alert 3: Database Connection Pool Saturated (P2)
-- **Expression**: `db_pool_active_connections / DB_POOL_MAX_SIZE > 0.85` for $\ge 3$ consecutive minutes.
-- **Action**: Alert to Slack `#ops-alerts`; evaluate pool expansion or slow queries.
-
-### Alert 4: ML Artifact Tampering or Load Failure (P1)
-- **Expression**: Occurrence of `ml_service_load_failed` log event or checksum failure.
-- **Action**: Critical P1 incident page; verify artifact provenance and deploy approved model.
-
-### Alert 5: P95 Latency Degradation (P3)
-- **Expression**: P95 latency on `/estimates/analyze` or `/estimates/manual` $> 1500\text{ms}$ over a 10-minute window.
-- **Action**: Warning notification to `#ops-monitoring` to investigate database index or cold-start issues.
+1. **Protect telemetry.** Keep request and user IDs in access-controlled logs with a defined retention period. Aggregate by route template, method, status class and release mode. Exclude raw URLs, query strings, tokens, passwords, document text, filenames, project details and personal identifiers from metrics and notifications. Check reverse proxy and application logs with synthetic secrets before enabling an exporter.
+2. **Diagnose the list endpoint first.** Repeat the burst on an idle host with fixed concurrency and workload. Compare empty and populated portfolios. Measure client latency, event loop delay, Firebase verification time, database acquisition wait and query duration separately. Record throughput, sample counts, timeouts, cancellations, 429 responses, busy responses and unexpected 5xx. Keep rejected requests visible alongside successful-request latency. Verify a change with repeated comparable runs before changing pool or worker counts.
+3. **Alert on persistent symptoms.** Track readiness failures separately from liveness. For repeated 503 responses, inspect the failing dependency and schema first. For a model load failure, verify the pinned artifact and preserve the integrity check. For sustained latency or unexpected error rates above target, route an aggregate alert to the responsible operator with the observation window, route template, request count, percentile and error counts. Set minimum sample sizes and escalation windows using observed traffic. Exercise delivery and recovery with synthetic failures.
+4. **Share rate limits before scaling out.** The [launcher](../../backend/serve.py) uses one worker. The [limiter](../../backend/app/core/rate_limit.py) defaults to 200 requests per minute by remote address with route overrides. Before adding workers or replicas, use a shared backend with atomic counters and expiry. Validate trusted proxy handling, per-route limits, concurrent increments, expiration and behavior when the counter store is unavailable. Keep sensitive operations protected during outages.
+5. **Bound expensive work.** The [isolated parser](../../backend/app/services/isolated_parser.py) has two process-local slots, a 30-second response wait and a one-million-character extraction limit. Stored documents are limited to 10 MiB. A busy parser returns HTTP 503 through the document service. Measure saturation and wait time before adding a durable queue. If needed, cap queue length and per-owner concurrency, enqueue opaque references, recheck authorization at execution, expire stale jobs, honor deletion and cancellation, and limit retries to transient failures. Test worker termination, duplicate delivery and cleanup. Queueing extraction alone cannot resolve the measured list latency.

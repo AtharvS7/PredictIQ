@@ -39,6 +39,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable, List, Optional, Tuple
 
 # ── Project Directory Configuration ──────────────────────────────────────────
@@ -94,6 +95,8 @@ class StepResult:
 def resolve_python_executable() -> str:
     """Resolve the active Python interpreter, preferring virtual environments."""
     venv_exe = PROJECT_ROOT / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / ("python.exe" if sys.platform == "win32" else "python")
+    if sys.prefix != sys.base_prefix:
+        return sys.executable
     if venv_exe.exists():
         return str(venv_exe)
     return sys.executable
@@ -237,7 +240,8 @@ def check_backend_tests(python_bin: str) -> StepResult:
     code, output, duration = run_command(cmd, cwd=PROJECT_ROOT)
     summary_counts, is_clean = parse_pytest_summary(output)
 
-    status = "PASS" if (code == 0 and is_clean) else "FAIL"
+    # Missing PostgreSQL and missing parser dependencies skip critical journeys.
+    status = "PASS" if code == 0 and is_clean and "skipped" not in summary_counts else "FAIL"
     summary = f"Backend suite: {summary_counts}"
 
     return StepResult(
@@ -575,67 +579,41 @@ def check_docs_audit(python_bin: str) -> StepResult:
 
 
 def check_linux_container_smoke() -> StepResult:
-    """Step 12: Linux Container Model Loading Smoke Test."""
-    start_time = time.perf_counter()
-    docker_bin = resolve_binary("docker")
-    which_docker = shutil.which(docker_bin)
-    if not which_docker:
-        return StepResult(
-            step_id=12,
-            name="Linux Container Model Smoke",
-            target="predictiq-backend-local-check:20260917",
-            status="SKIPPED",
-            duration=0.0,
-            summary="Docker binary not found on host; container smoke skipped",
-            command="docker run",
-            output="docker not installed or not in PATH",
-            exit_code=0,
-        )
-
-    # Check if docker daemon is running
-    code, _, _ = run_command([docker_bin, "info"], cwd=PROJECT_ROOT)
-    if code != 0:
-        return StepResult(
-            step_id=12,
-            name="Linux Container Model Smoke",
-            target="predictiq-backend-local-check:20260917",
-            status="SKIPPED",
-            duration=time.perf_counter() - start_time,
-            summary="Docker daemon not running; container smoke skipped",
-            command="docker info",
-            output="Docker daemon unreachable",
-            exit_code=0,
-        )
+    """Build this checkout and verify the model as the image's configured user."""
+    docker = resolve_binary("docker")
+    with TemporaryDirectory(prefix="predictiq-build-") as directory:
+        image_id = Path(directory) / "backend.id"
+        build = [docker, "build", "-f", "Dockerfile.backend", "--iidfile", str(image_id), "."]
+        code, output, duration = run_command(build, cwd=PROJECT_ROOT)
+        if code or not image_id.is_file():
+            return StepResult(
+                step_id=12, name="Linux Container Model Smoke", target="Dockerfile.backend",
+                status="FAIL", duration=duration, summary="Backend image build failed",
+                command=" ".join(build), output=output, exit_code=code or 1,
+            )
+        image = image_id.read_text(encoding="ascii").strip()
 
     cmd = [
-        docker_bin, "run", "--rm",
-        "-v", f"{PROJECT_ROOT}:/app",
-        "-w", "/app",
-        "predictiq-backend-local-check:20260917",
-        "python", "-c",
-        "from backend.ml.artifacts.loader import load_production_model; "
-        "bundle = load_production_model(); "
-        "assert bundle.model_version == '2.0.0-rc.3'; "
-        "print('Linux container verified: 2.0.0-rc.3')"
+        docker, "run", "--rm", "--network", "none",
+        "-e", "APP_ENV=test", "-e", "DATABASE_URL=postgresql://127.0.0.1:1/test",
+        image, "python", "-c",
+        "import os; from app.services.ml_service import ml_service; "
+        "assert os.getuid() != 0; assert ml_service.is_ready(); "
+        "assert ml_service.get_model_info()['model_version'] == '2.0.0-rc.3'; "
+        "print('Linux container verified')",
     ]
-    code, output, duration = run_command(cmd, cwd=PROJECT_ROOT)
-    if code == 0 and "Linux container verified" in output:
-        summary = "Linux container model loading verified (zero pickle, hash match, 2.0.0-rc.3)"
-        status = "PASS"
-    else:
-        summary = "Linux container model verification failed"
-        status = "FAIL"
-
+    code, output, elapsed = run_command(cmd, cwd=PROJECT_ROOT)
+    passed = code == 0 and "Linux container verified" in output
     return StepResult(
         step_id=12,
         name="Linux Container Model Smoke",
-        target="predictiq-backend-local-check:20260917",
-        status=status,
-        duration=duration,
-        summary=summary,
+        target="Dockerfile.backend",
+        status="PASS" if passed else "FAIL",
+        duration=duration + elapsed,
+        summary="Packaged model verified as non-root" if passed else "Packaged model check failed",
         command=" ".join(cmd),
         output=output,
-        exit_code=code,
+        exit_code=0 if passed else code or 1,
     )
 
 
@@ -661,6 +639,9 @@ class ReleaseGate:
         self.as_json = as_json
         self.python_bin = resolve_python_executable()
         self.results: List[StepResult] = []
+        self.scope_label = "Quick checks" if skip_slow else "Full checks"
+        if backend_only or frontend_only:
+            self.scope_label += " (backend only)" if backend_only else " (frontend only)"
 
     def should_run_step(self, step_id: int) -> Tuple[bool, str]:
         """Determine whether a step should be executed or skipped based on flags."""
@@ -694,7 +675,7 @@ class ReleaseGate:
             (9, "Remote Branch Protection Check", "origin/main & dev2", check_remote_branch_protection),
             (10, "ML Metrics Floor", "backend/ml/metrics_floor.json", lambda: check_metrics_floor(self.python_bin)),
             (11, "Documentation Specification Audit", "docs/ (124 specifications)", lambda: check_docs_audit(self.python_bin)),
-            (12, "Linux Container Model Smoke", "predictiq-backend-local-check", check_linux_container_smoke),
+            (12, "Linux Container Model Smoke", "Dockerfile.backend", check_linux_container_smoke),
         ]
 
         if not self.as_json:
@@ -743,6 +724,7 @@ class ReleaseGate:
             report = {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "overall_status": "PASS" if overall_success else "FAIL",
+                "scope": self.scope_label,
                 "total_duration_seconds": round(total_duration, 2),
                 "steps": [asdict(r) for r in self.results],
             }
@@ -755,13 +737,14 @@ class ReleaseGate:
         return 0 if overall_success else 1
 
     def _write_evidence(self, success: bool, total_duration: float) -> None:
-        """Write release gate execution evidence to docs/RELEASE_EVIDENCE.md."""
-        evidence_file = PROJECT_ROOT / "docs" / "RELEASE_EVIDENCE.md"
+        """Record this run separately from historical release evidence."""
+        evidence_file = PROJECT_ROOT / ".tools" / "RELEASE_EVIDENCE.md"
+        evidence_file.parent.mkdir(parents=True, exist_ok=True)
         status_str = "PASS" if success else "FAIL"
         lines = [
             "# PredictIQ v2 — Release Gate Execution Evidence",
             "",
-            "Status: Approved | Applies to: 2.0.0-rc.3 | Verified against commit: cdca041 | Date: 2026-11-08",
+            f"**Scope:** {self.scope_label}",
             "",
             f"**Execution Status:** {status_str}  ",
             f"**Execution Timestamp:** {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}  ",
@@ -800,7 +783,7 @@ class ReleaseGate:
     def _print_footer(self, success: bool, total_duration: float) -> None:
         print(f"{'-' * 102}")
         if success:
-            status_badge = f"{Colors.GREEN}{Colors.BOLD}[RELEASE GATE: ALL CHECKS PASSED]{Colors.RESET}"
+            status_badge = f"{Colors.GREEN}{Colors.BOLD}[{self.scope_label}: SELECTED CHECKS PASSED]{Colors.RESET}"
         else:
             status_badge = f"{Colors.RED}{Colors.BOLD}[RELEASE GATE: ONE OR MORE CHECKS FAILED]{Colors.RESET}"
 

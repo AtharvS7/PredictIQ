@@ -6,6 +6,8 @@
 #   docker-compose -f docker-compose.yml -f docker-compose.dev.yml up
 #
 # This mounts source code for hot-reload during development.
+# Set FIREBASE_CREDENTIALS_JSON in the private backend environment or mount
+# a local credential file read-only at /app/backend/firebase-service-account.json.
 # ═══════════════════════════════════════════════════════════════
 
 services:
@@ -14,7 +16,11 @@ services:
       context: .
       dockerfile: Dockerfile.backend
     volumes:
-      - ./backend:/app
+      - ./backend/app:/app/backend/app:ro
+      - ./backend/ml:/app/backend/ml:ro
+      - ./backend/main.py:/app/backend/main.py:ro
+    environment:
+      APP_ENV: development
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
 
   frontend:

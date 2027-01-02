@@ -17,14 +17,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.lock.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements.lock.txt
+RUN pip install --require-hashes --no-cache-dir --prefix=/install -r requirements.lock.txt
 
 # ── Stage 2: Production image ────────────────────────────
 FROM python:3.13-slim
 
-LABEL org.opencontainers.image.title="Predictify Backend"
+LABEL org.opencontainers.image.title="PredictIQ Backend"
 LABEL org.opencontainers.image.description="AI-Powered Software Cost Estimator API"
-LABEL org.opencontainers.image.version="3.1.0"
+LABEL org.opencontainers.image.version="2.0.0-rc.3"
 
 # Runtime deps only (libpq for asyncpg)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -34,7 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Create non-root user
 RUN groupadd -r predictify && useradd -r -g predictify -d /app predictify
 
-WORKDIR /app
+WORKDIR /app/backend
+ENV PYTHONPATH=/app:/app/backend
 
 # Copy installed Python packages from builder
 COPY --from=builder /install /usr/local
@@ -42,12 +43,11 @@ COPY --from=builder /install /usr/local
 # Copy application code
 COPY backend/ .
 
-# ML model artifacts are mounted as a volume at runtime (see docker-compose.yml)
-# but include defaults for standalone builds
-COPY backend/ml/ ./ml/
+# Catch invalid model packaging during image builds.
+RUN python -c "from ml.artifacts.loader import load_production_model; load_production_model()"
 
 # Own the app directory
-RUN chown -R predictify:predictify /app
+RUN mkdir -p /app/uploads && ln -s /app/uploads /app/backend/uploads && chown predictify:predictify /app/uploads
 
 USER predictify
 
