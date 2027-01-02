@@ -1,6 +1,6 @@
 """Private, append-only proposal revisions and internal approval."""
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -16,6 +16,24 @@ router = APIRouter()
 
 def present(row):
     return dict(row, snapshot=json.loads(row["snapshot"]))
+
+
+def _estimate_object(raw) -> dict:
+    # Early schemas allowed NULL even on completed estimates.
+    value = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(value, dict) or not value:
+        raise HTTPException(409, "Refresh this legacy estimate to restore its planning data")
+    return value
+
+
+def _cost(outputs: dict, label: str) -> Decimal:
+    try:
+        cost = Decimal(str(outputs[f"cost_{label}_usd"]))
+        if cost.is_finite() and cost >= 0:
+            return cost
+    except (KeyError, InvalidOperation):
+        pass
+    raise HTTPException(409, "Refresh this legacy estimate to review its costs")
 
 
 async def build_snapshot(conn, body: Proposal, owner: str):
@@ -38,17 +56,17 @@ async def build_snapshot(conn, body: Proposal, owner: str):
         )
         if not row:
             raise HTTPException(404, "Estimate not found")
-        outputs = json.loads(row["outputs_json"])
-        if not outputs.get("capacity"):
+        outputs = _estimate_object(row["outputs_json"])
+        if not outputs.get("capacity") or outputs.get("risk_level") is None:
             raise HTTPException(409, "Refresh this legacy estimate to review its capacity")
         snapshot["source"] = {
             "project_name": row["project_name"], "version": row["version"],
             "model_version": row["model_version"], "capacity": outputs["capacity"],
             "risk": outputs["risk_level"], "size": outputs.get("size"),
-            "hourly_rate_usd": json.loads(row["inputs_json"]).get("hourly_rate_usd"),
+            "hourly_rate_usd": _estimate_object(row["inputs_json"]).get("hourly_rate_usd"),
         }
         snapshot["prices"] = {
-            key: price(Decimal(str(outputs[f"cost_{label}_usd"])), body.terms, body.milestones)
+            key: price(_cost(outputs, label), body.terms, body.milestones)
             for key, label in (("low", "min"), ("likely", "likely"), ("high", "max"))
         }
     return snapshot
@@ -114,6 +132,6 @@ async def compare(body: Comparison, user: CurrentUser = Depends(get_current_user
     if len(rows) != len(body.estimate_ids):
         raise HTTPException(404, "Choose distinct available estimates")
     return [{"id": row["id"], "name": row["project_name"], "model_version": row["model_version"],
-             "inputs": json.loads(row["inputs_json"]),
-             "outputs": {k: v for k, v in json.loads(row["outputs_json"]).items() if k != "request_digest"}}
+             "inputs": _estimate_object(row["inputs_json"]),
+             "outputs": {k: v for k, v in _estimate_object(row["outputs_json"]).items() if k != "request_digest"}}
             for row in rows]
